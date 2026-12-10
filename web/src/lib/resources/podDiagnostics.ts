@@ -1,0 +1,215 @@
+import type { RawResource } from '../api/types';
+import { calculatePodLastRestart, calculatePodReady, calculatePodRestarts } from './schemaRegistry';
+
+type Fields = Record<string, unknown>;
+export const fields = (value: unknown): Fields =>
+	value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Fields : {};
+const entries = (value: unknown): Fields[] => Array.isArray(value) ? value.map(fields) : [];
+const text = (value: unknown): string => typeof value === 'string' ? value : '';
+
+export interface PodContainer {
+	name: string;
+	init: boolean;
+	spec: Fields;
+	status: Fields;
+	source: string;
+}
+export interface PodObservation {
+	title: string;
+	message: string;
+	source: string;
+	severity: 'info' | 'warning' | 'error';
+	container?: string;
+}
+
+export function getPodContainers(pod: RawResource): PodContainer[] {
+	const spec = fields(pod.spec);
+	const status = fields(pod.status);
+	return [false, true].flatMap(init => {
+		const key = init ? 'initContainers' : 'containers';
+		const statusKey = init ? 'initContainerStatuses' : 'containerStatuses';
+		const statuses = entries(status[statusKey]);
+		return entries(spec[key]).filter(c => text(c.name)).map(c => ({
+			name: text(c.name), init, spec: c,
+			status: statuses.find(s => s.name === c.name) || {},
+			source: `status.${statusKey}[name=${text(c.name)}]`
+		}));
+	});
+}
+
+export function currentLogAvailability(pod: RawResource, name: string): { available: boolean; reason: string } {
+	const container = getPodContainers(pod).find(c => c.name === name);
+	if (!container) return { available: false, reason: 'Контейнер не указан в spec Pod.' };
+	const state = fields(container.status.state);
+	if (state.running || state.terminated) return { available: true, reason: '' };
+	if (state.waiting) {
+		const waiting = fields(state.waiting);
+		return { available: false, reason: `Контейнер ожидает запуска: ${text(waiting.reason) || 'Waiting'}. ${text(waiting.message) || 'Причина не указана в данных Pod.'}` };
+	}
+	return { available: false, reason: 'Состояние контейнера не сообщено. Доступность текущих логов неизвестна.' };
+}
+
+const readinessConditions = new Set(['Ready', 'ContainersReady', 'Initialized', 'PodScheduled', 'PodReadyToStartContainers']);
+
+export function diagnosePod(pod: RawResource): PodObservation[] {
+	const status = fields(pod.status);
+	const phase = text(status.phase);
+	const complete = phase === 'Succeeded';
+	const result: PodObservation[] = [{
+		title: phase || 'Состояние Pod не сообщено',
+		message: [text(status.reason), text(status.message)].filter(Boolean).join(': ') ||
+			(phase === 'Pending' || phase === 'Failed' ? 'Причина не указана в данных Pod.' : ''),
+		source: 'status.phase / status.reason / status.message',
+		severity: phase === 'Failed' ? 'error' : phase === 'Pending' || !phase ? 'warning' : 'info'
+	}];
+	for (const condition of entries(status.conditions)) {
+		const type = text(condition.type);
+		const value = text(condition.status) || 'Unknown';
+		if (!complete && readinessConditions.has(type) && value !== 'True') {
+			result.push({
+				title: `${type}: ${value}${type === 'Ready' && value === 'False' ? ' (NotReady)' : ''}`,
+				message: [text(condition.reason), text(condition.message)].filter(Boolean).join(': ') || 'Причина не указана в данных Pod.',
+				source: `status.conditions[type=${type}]`, severity: 'warning'
+			});
+		}
+	}
+	const containers = getPodContainers(pod);
+	if (!containers.length) result.push({ title: 'Данные контейнеров отсутствуют', message: 'Причина не указана в данных Pod.', source: 'spec.containers / spec.initContainers', severity: 'warning' });
+	for (const c of containers) {
+		const state = fields(c.status.state);
+		const prefix = `${c.init ? 'init / ' : ''}${c.name}`;
+		if (state.waiting) {
+			const waiting = fields(state.waiting);
+			const reason = text(waiting.reason) || 'Waiting';
+			result.push({ title: `${prefix}: ${reason}`, message: text(waiting.message) || 'Причина не указана в данных Pod.', source: `${c.source}.state.waiting`, severity: ['CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull'].includes(reason) ? 'error' : 'warning', container: c.name });
+		} else if (state.terminated) {
+			const end = fields(state.terminated);
+			const code = typeof end.exitCode === 'number' ? end.exitCode : 'не указан';
+			result.push({ title: `${prefix}: ${text(end.reason) || 'Terminated'} · exit ${code}`, message: text(end.message), source: `${c.source}.state.terminated`, severity: end.exitCode === 0 ? 'info' : 'error', container: c.name });
+		} else if (!state.running) {
+			result.push({ title: `${prefix}: состояние не сообщено`, message: 'Причина не указана в данных Pod.', source: `${c.source}.state`, severity: 'warning', container: c.name });
+		} else if (!complete && c.status.ready === false && !c.init) {
+			result.push({ title: `${prefix}: NotReady`, message: 'ready=false. Причина не указана в данных контейнера.', source: `${c.source}.ready`, severity: 'warning', container: c.name });
+		}
+		const last = fields(fields(c.status.lastState).terminated);
+		if (Object.keys(last).length) {
+			result.push({ title: `${prefix}: последнее завершение · ${text(last.reason) || 'Terminated'} · exit ${typeof last.exitCode === 'number' ? last.exitCode : 'не указан'}`, message: [text(last.message), text(last.finishedAt)].filter(Boolean).join(' · '), source: `${c.source}.lastState.terminated`, severity: 'info', container: c.name });
+		}
+	}
+	return result;
+}
+
+export interface PreviousLogAvailability {
+	available: boolean;
+	reason: string;
+	exitCode?: number;
+	finishedAt?: string;
+	message?: string;
+	restartCount?: number;
+	source?: string;
+}
+
+export function previousLogAvailability(pod: RawResource, name: string): PreviousLogAvailability {
+	const container = getPodContainers(pod).find(c => c.name === name);
+	if (!container) return { available: false, reason: 'Контейнер не указан в spec Pod.' };
+	const last = fields(fields(container.status.lastState).terminated);
+	if (!Object.keys(last).length) {
+		return { available: false, reason: 'В данных Pod нет сведений о предыдущем завершении контейнера (lastState.terminated).' };
+	}
+	return {
+		available: true,
+		reason: text(last.reason) || 'Terminated',
+		exitCode: typeof last.exitCode === 'number' ? last.exitCode : undefined,
+		finishedAt: text(last.finishedAt) || undefined,
+		message: text(last.message) || undefined,
+		restartCount: typeof container.status.restartCount === 'number' ? container.status.restartCount : undefined,
+		source: `${container.source}.lastState.terminated`
+	};
+}
+
+export interface PodOverviewSummary {
+	healthKind: 'problem' | 'healthy' | 'completed' | 'unknown';
+	phaseText: string;
+	readyText: string;
+	readyClass: 'status-running' | 'status-warn' | 'status-muted';
+	hasRestarts: boolean;
+	restartCount: number;
+	lastRestartAge: string;
+	observations: PodObservation[];
+}
+
+export function summarizePodOverview(pod: RawResource): PodOverviewSummary {
+	const status = fields(pod.status);
+	const phase = text(status.phase);
+	const terminating = Boolean(pod.metadata?.deletionTimestamp);
+	const containers = getPodContainers(pod);
+	const regularContainers = containers.filter(c => !c.init);
+	const rawObservations = diagnosePod(pod);
+	const observations = [
+		...rawObservations.filter(o => o.severity === 'error'),
+		...rawObservations.filter(o => o.severity === 'warning'),
+		...rawObservations.filter(o => o.severity === 'info')
+	];
+	const hasErrorObs = rawObservations.some(o => o.severity === 'error');
+	const hasWarningObs = rawObservations.some(o => o.severity === 'warning');
+	const noContainerStates = containers.length === 0 || (phase === 'Running' && containers.every(c => !Object.keys(fields(c.status.state)).length));
+
+	let healthKind: PodOverviewSummary['healthKind'];
+	if (!hasErrorObs && !terminating && (!phase || phase === 'Unknown' || noContainerStates)) {
+		healthKind = 'unknown';
+	} else if (phase === 'Succeeded' && !terminating && !hasErrorObs && !hasWarningObs) {
+		healthKind = 'completed';
+	} else if (phase === 'Running' && !terminating && !hasErrorObs && !hasWarningObs) {
+		healthKind = 'healthy';
+	} else {
+		healthKind = 'problem';
+	}
+
+	let phaseText = phase || 'Не сообщено';
+	if (terminating) {
+		phaseText = phase ? `Terminating (${phase})` : 'Terminating';
+	}
+
+	const readyCond = entries(status.conditions).find(c => text(c.type) === 'Ready');
+	const readyCondStatus = readyCond ? (text(readyCond.status) || 'Unknown') : '';
+	const hasContainerReadyInfo = regularContainers.some(c => typeof c.status.ready === 'boolean');
+	const readyRatio = regularContainers.length === 0 ? '0/0' : hasContainerReadyInfo ? calculatePodReady(pod) : '';
+	let readyText = 'Не сообщено';
+	if (readyRatio) {
+		readyText = readyCondStatus && readyCondStatus !== 'True' ? `${readyRatio} (${readyCondStatus})` : readyRatio;
+	} else if (readyCondStatus) {
+		readyText = readyCondStatus;
+	}
+	const allRegularReady = regularContainers.length > 0 && regularContainers.every(c => c.status.ready === true) && (!readyCondStatus || readyCondStatus === 'True');
+	const readyClass: PodOverviewSummary['readyClass'] =
+		phase === 'Succeeded' || (!hasContainerReadyInfo && !readyCondStatus)
+			? 'status-muted'
+			: allRegularReady
+				? 'status-running'
+				: 'status-warn';
+
+	const restartCount = calculatePodRestarts(pod);
+	const lastRestartAge = calculatePodLastRestart(pod);
+
+	return {
+		healthKind,
+		phaseText,
+		readyText,
+		readyClass,
+		hasRestarts: restartCount > 0 || containers.some(c => previousLogAvailability(pod, c.name).available),
+		restartCount,
+		lastRestartAge,
+		observations
+	};
+}
+
+/** Only the explicit ObjectReference fieldPath associates an Event with a container. */
+export function eventContainer(pod: RawResource, event: RawResource): string | undefined {
+	if (pod.kind !== 'Pod') return;
+	const ref = fields(event.involvedObject);
+	if (ref.kind !== 'Pod' || ref.name !== pod.metadata.name || ref.namespace !== pod.metadata.namespace) return;
+	if (ref.uid && pod.metadata.uid && ref.uid !== pod.metadata.uid) return;
+	const match = /^spec\.(containers|initContainers)\{([^{}]+)\}$/.exec(text(ref.fieldPath));
+	if (!match) return;
+	return getPodContainers(pod).find(c => c.name === match[2] && c.init === (match[1] === 'initContainers'))?.name;
+}

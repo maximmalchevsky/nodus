@@ -1,0 +1,45 @@
+# Version control and IDE
+.git
+.idea
+.vscode
+.claude
+.agents
+.aws
+.codex
+.DS_Store
+
+# Local and temporary files
+tmp
+*.log
+.env*
+*.env
+
+# Local runtime data and test mounts
+data
+mounts
+test-mounts
+.kube
+kubeconfig
+kubeconfig.*
+*-kubeconfig.yaml
+*-kubeconfig.yml
+
+# Frontend build artifacts, dependencies and cache
+web/node_modules
+web/.svelte-kit
+web/build
+
+# Embedded frontend assets (prevent stale host hashes from polluting context)
+internal/web/assets
+
+# Compiled binaries
+bin
+nodus
+nodus-fixture
+/nodus
+/nodus-fixture
+
+# Documentation and design prototypes
+prototype
+docs
+*.md
