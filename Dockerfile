@@ -35,7 +35,8 @@ RUN go build -ldflags="-s -w" -o /out/nodus ./cmd/nodus
 # Stage 3: Minimal secure non-root runtime container (no Node, no compiler)
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
 
-RUN apk --no-cache add ca-certificates tzdata && \
+RUN apk --no-cache upgrade && \
+    apk --no-cache add ca-certificates tzdata && \
     addgroup -g 10001 -S nodus && \
     adduser -u 10001 -S nodus -G nodus -h /data && \
     mkdir -p /data /mounts && \
