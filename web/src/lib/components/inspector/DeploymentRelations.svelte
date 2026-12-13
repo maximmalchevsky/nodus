@@ -2,6 +2,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { RefreshCw } from '@lucide/svelte';
 	import type { RawResource } from '../../api/types';
+	import { localeStore, tr, type AppLocale } from '../../i18n';
 	import {
 		loadDeploymentRelations,
 		type DeploymentRelationsResult
@@ -13,19 +14,20 @@
 	}
 
 	let { clusterId, deployment }: Props = $props();
+	let loc = $derived($localeStore);
 
 	let loading = $state(true);
 	let result = $state<DeploymentRelationsResult | null>(null);
-	let unexpectedError = $state<string | null>(null);
+	let unexpectedError = $state(false);
 
 	let lastIdentity = '';
 	let requestGeneration = 0;
 	let abortController: AbortController | null = null;
 
-	function formatSnapshotTime(iso?: string): string {
+	function formatSnapshotTime(iso?: string, locale: AppLocale = 'ru'): string {
 		if (!iso) return '—';
 		try {
-			return new Date(iso).toLocaleTimeString('ru-RU', {
+			return new Date(iso).toLocaleTimeString(locale === 'en' ? 'en-US' : 'ru-RU', {
 				hour: '2-digit',
 				minute: '2-digit',
 				second: '2-digit'
@@ -43,7 +45,7 @@
 		const controller = new AbortController();
 		abortController = controller;
 		loading = true;
-		unexpectedError = null;
+		unexpectedError = false;
 		if (!preserveExisting) {
 			result = null;
 		}
@@ -55,7 +57,8 @@
 			const next = await loadDeploymentRelations(
 				targetCluster,
 				targetDeployment,
-				controller.signal
+				controller.signal,
+				loc
 			);
 			if (generation !== requestGeneration || controller.signal.aborted) return;
 			result = next;
@@ -63,7 +66,7 @@
 			if (generation !== requestGeneration || controller.signal.aborted || err?.name === 'AbortError') {
 				return;
 			}
-			unexpectedError = 'Не удалось загрузить цепочку ReplicaSets и Pods.';
+			unexpectedError = true;
 		} finally {
 			if (generation === requestGeneration) {
 				loading = false;
@@ -90,20 +93,20 @@
 	});
 </script>
 
-<section class="detail-section" aria-label="Связанные ReplicaSets и Pods">
+<section class="detail-section" aria-label={tr(loc, 'Связанные ReplicaSets и Pods', 'Related ReplicaSets and Pods')}>
 	<div class="section-title">
 		<span>
-			Связанные ReplicaSets и Pods{#if result && !result.replicaSetsError && !result.replicaSetsTruncated}{' '}({result.replicaSets.length}){:else if result && !result.replicaSetsError && result.replicaSetsTruncated}{' '}({result.replicaSets.length}+){/if}
+			{tr(loc, 'Связанные ReplicaSets и Pods', 'Related ReplicaSets and Pods')}{#if result && !result.replicaSetsError && !result.replicaSetsTruncated}{' '}({result.replicaSets.length}){:else if result && !result.replicaSetsError && result.replicaSetsTruncated}{' '}({result.replicaSets.length}+){/if}
 		</span>
 		<button
 			type="button"
 			class="hdr-btn hdr-btn-quiet relations-refresh-btn"
 			disabled={loading}
-			title="Обновить список связанных ReplicaSets и Pods"
+			title={tr(loc, 'Обновить список связанных ReplicaSets и Pods', 'Refresh related ReplicaSets and Pods')}
 			onclick={() => refreshRelations(true)}
 		>
 			<RefreshCw size={12} class={loading ? 'spinning' : ''} aria-hidden="true" />
-			<span>Обновить</span>
+			<span>{tr(loc, 'Обновить', 'Refresh')}</span>
 		</button>
 	</div>
 
@@ -114,19 +117,19 @@
 			</span>
 			{#if result}
 				<span class="relations-sep" aria-hidden="true">·</span>
-				<span class="tabular-num">снимок {formatSnapshotTime(result.fetchedAt)}</span>
+				<span class="tabular-num">{tr(loc, 'снимок', 'snapshot')} {formatSnapshotTime(result.fetchedAt, loc)}</span>
 			{/if}
 		</div>
 
 		{#if loading && !result}
 			<div class="relations-state" role="status" aria-live="polite">
-				Загрузка связанных ReplicaSets и Pods...
+				{tr(loc, 'Загрузка связанных ReplicaSets и Pods...', 'Loading related ReplicaSets and Pods...')}
 			</div>
 		{:else if unexpectedError}
 			<div class="alert alert-danger relations-alert" role="alert">
-				<span>{unexpectedError}</span>
+				<span>{tr(loc, 'Не удалось загрузить цепочку ReplicaSets и Pods.', 'Failed to load ReplicaSets and Pods chain.')}</span>
 				<button type="button" class="hdr-btn" onclick={() => refreshRelations(false)}>
-					Повторить
+					{tr(loc, 'Повторить', 'Retry')}
 				</button>
 			</div>
 		{:else if result?.replicaSetsError}
@@ -138,7 +141,7 @@
 					{/if}
 				</div>
 				<button type="button" class="hdr-btn" onclick={() => refreshRelations(false)}>
-					Повторить
+					{tr(loc, 'Повторить', 'Retry')}
 				</button>
 			</div>
 		{:else if result}
@@ -159,10 +162,10 @@
 				<div class="alert alert-warning relations-alert" role="status">
 					<div class="relations-alert-copy">
 						<span>{result.podsError.message}</span>
-						<span class="relations-alert-sub">Показаны доступные ReplicaSets без списка Pods.</span>
+						<span class="relations-alert-sub">{tr(loc, 'Показаны доступные ReplicaSets без списка Pods.', 'Showing available ReplicaSets without Pods list.')}</span>
 					</div>
 					<button type="button" class="hdr-btn" onclick={() => refreshRelations(true)}>
-						Повторить
+						{tr(loc, 'Повторить', 'Retry')}
 					</button>
 				</div>
 			{/if}
@@ -170,8 +173,8 @@
 			{#if result.replicaSets.length === 0}
 				<div class="relations-state">
 					{result.replicaSetsTruncated
-						? 'В загруженной части списка связанные ReplicaSets не найдены.'
-						: 'Связанные ReplicaSets не найдены.'}
+						? tr(loc, 'В загруженной части списка связанные ReplicaSets не найдены.', 'No related ReplicaSets found in the loaded subset.')
+						: tr(loc, 'Связанные ReplicaSets не найдены.', 'No related ReplicaSets found.')}
 				</div>
 			{:else}
 				<div class="relations-groups">
@@ -196,7 +199,7 @@
 									{#if result.podsAvailable}
 										<span class="relations-sep" aria-hidden="true">·</span>
 										<span class="tabular-num relations-rs-pods-count">
-											{result.podsTruncated ? `Показано Pod: ${group.pods.length}` : `Pods: ${group.pods.length}`}
+											{result.podsTruncated ? tr(loc, `Показано Pod: ${group.pods.length}`, `Pods shown: ${group.pods.length}`) : `Pods: ${group.pods.length}`}
 										</span>
 									{/if}
 								</div>
@@ -206,11 +209,11 @@
 								{#if group.pods.length === 0}
 									<div class="relations-empty-pods">
 										{result.podsTruncated
-											? 'В загруженной части Pod не найдены.'
-											: 'Нет Pod с controller ownerReference на эту ReplicaSet.'}
+											? tr(loc, 'В загруженной части Pod не найдены.', 'No Pods found in the loaded subset.')
+											: tr(loc, 'Нет Pod с controller ownerReference на эту ReplicaSet.', 'No Pods with controller ownerReference to this ReplicaSet.')}
 									</div>
 								{:else}
-									<ul class="relations-pod-list" aria-label={`Pods в ReplicaSet ${group.name}`}>
+									<ul class="relations-pod-list" aria-label={tr(loc, `Pods в ReplicaSet ${group.name}`, `Pods in ReplicaSet ${group.name}`)}>
 										{#each group.pods as item (item.uid)}
 											<li
 												class="relations-pod-row"
@@ -233,7 +236,7 @@
 														</span>
 														{#if item.restarts !== null && item.restarts > 0}
 															<span class="relations-pod-restarts tabular-num">
-																рестартов: {item.restarts}
+																{tr(loc, 'рестартов', 'restarts')}: {item.restarts}
 															</span>
 														{/if}
 													</div>
@@ -262,7 +265,7 @@
 															class="relations-log-muted"
 															title={item.logUnavailableReason}
 														>
-															Логи недоступны
+															{tr(loc, 'Логи недоступны', 'Logs unavailable')}
 														</span>
 													{/if}
 												</div>

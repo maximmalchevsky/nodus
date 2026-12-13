@@ -1,4 +1,6 @@
+import { get } from 'svelte/store';
 import { ApiClientError, request } from './client';
+import { localeStore, tr, type AppLocale } from '../i18n';
 
 export interface CertificateCondition {
  status: 'True' | 'False' | 'Unknown';
@@ -41,14 +43,22 @@ export function getCertificateCalendar(clusterId: string, namespace: string, sig
  return request(`/api/v1/clusters/${encodeURIComponent(clusterId)}/certificates?${new URLSearchParams({ namespace })}`, { signal });
 }
 
-export function calendarError(error: unknown): string {
+export function calendarError(error: unknown, loc: AppLocale = get(localeStore)): string {
  if (error instanceof ApiClientError) {
-  if (error.code === 'CERTIFICATE_API_UNAVAILABLE') return 'API сертификатов cert-manager недоступен для этого namespace.';
-  if (error.status === 403) return 'Недостаточно прав Kubernetes для чтения сертификатов.';
-  if (error.status === 401) return 'Kubernetes не подтвердил подключение.';
-  if (error.status === 422) return 'В namespace больше объектов, чем календарь может показать.';
+  if (error.code === 'CERTIFICATE_API_UNAVAILABLE') {
+   return tr(loc, 'API сертификатов cert-manager недоступен для этого namespace.', 'cert-manager Certificate API is unavailable for this namespace.');
+  }
+  if (error.status === 403) {
+   return tr(loc, 'Недостаточно прав Kubernetes для чтения сертификатов.', 'Insufficient Kubernetes permissions to read certificates.');
+  }
+  if (error.status === 401) {
+   return tr(loc, 'Kubernetes не подтвердил подключение.', 'Kubernetes did not authenticate the connection.');
+  }
+  if (error.status === 422) {
+   return tr(loc, 'В namespace больше объектов, чем календарь может показать.', 'Namespace contains more objects than the calendar can display.');
+  }
  }
- return 'Не удалось загрузить сертификаты. Попробуйте обновить.';
+ return tr(loc, 'Не удалось загрузить сертификаты. Попробуйте обновить.', 'Failed to load certificates. Try refreshing.');
 }
 
 const thirtyDays = 30 * 24 * 60 * 60 * 1000;

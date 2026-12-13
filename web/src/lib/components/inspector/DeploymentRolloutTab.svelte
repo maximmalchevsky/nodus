@@ -13,6 +13,7 @@
 		type DeploymentRolloutView
 	} from '../../resources/deploymentRollout';
 	import { formatAge } from '../../resources/schemaRegistry';
+	import { localeStore, tr, type AppLocale } from '../../i18n';
 
 	interface Props {
 		clusterId: string;
@@ -21,10 +22,11 @@
 	}
 
 	let { clusterId, deployment, onOpenDeploymentLogs }: Props = $props();
+	let loc = $derived($localeStore);
 
 	let loading = $state(true);
 	let fetchedAt = $state<string>('');
-	let unexpectedError = $state<string | null>(null);
+	let unexpectedError = $state(false);
 
 	let rsData = $state<BoundedResourceResult | null>(null);
 	let replicaSetsError = $state<RelationError | undefined>(undefined);
@@ -37,10 +39,10 @@
 	let requestGeneration = 0;
 	let abortController: AbortController | null = null;
 
-	function formatSnapshotTime(iso?: string): string {
+	function formatSnapshotTime(iso?: string, locale: AppLocale = 'ru'): string {
 		if (!iso) return '—';
 		try {
-			return new Date(iso).toLocaleTimeString('ru-RU', {
+			return new Date(iso).toLocaleTimeString(locale === 'en' ? 'en-US' : 'ru-RU', {
 				hour: '2-digit',
 				minute: '2-digit',
 				second: '2-digit'
@@ -50,8 +52,8 @@
 		}
 	}
 
-	function formatCount(val: number | null): string {
-		return val === null ? 'Неизвестно' : String(val);
+	function formatCount(val: number | null, locale: AppLocale = 'ru'): string {
+		return val === null ? tr(locale, 'Неизвестно', 'Unknown') : String(val);
 	}
 
 	async function refreshRollout(preserveExisting = false) {
@@ -62,7 +64,7 @@
 		const controller = new AbortController();
 		abortController = controller;
 		loading = true;
-		unexpectedError = null;
+		unexpectedError = false;
 		if (!preserveExisting) {
 			rsData = null;
 			replicaSetsError = undefined;
@@ -79,7 +81,11 @@
 		if (!targetCluster || !namespace || !deploymentUid) {
 			replicaSetsError = {
 				forbidden: false,
-				message: 'Недостаточно идентификаторов Deployment (namespace/UID) для построения rollout.'
+				message: tr(
+					loc,
+					'Недостаточно идентификаторов Deployment (namespace/UID) для построения rollout.',
+					'Insufficient Deployment identifiers (namespace/UID) to build rollout view.'
+				)
 			};
 			fetchedAt = new Date().toISOString();
 			loading = false;
@@ -88,9 +94,9 @@
 
 		try {
 			const [rsSettled, podsSettled, eventsSettled] = await Promise.allSettled([
-				fetchBoundedNamespaceResources(targetCluster, 'replicasets', namespace, controller.signal),
-				fetchBoundedNamespaceResources(targetCluster, 'pods', namespace, controller.signal),
-				fetchBoundedNamespaceResources(targetCluster, 'events', namespace, controller.signal)
+				fetchBoundedNamespaceResources(targetCluster, 'replicasets', namespace, controller.signal, loc),
+				fetchBoundedNamespaceResources(targetCluster, 'pods', namespace, controller.signal, loc),
+				fetchBoundedNamespaceResources(targetCluster, 'events', namespace, controller.signal, loc)
 			]);
 
 			if (generation !== requestGeneration || controller.signal.aborted) return;
@@ -103,7 +109,7 @@
 			} else {
 				if ((rsSettled.reason as any)?.name === 'AbortError') return;
 				rsData = null;
-				replicaSetsError = formatRelationError(rsSettled.reason, 'ReplicaSets');
+				replicaSetsError = formatRelationError(rsSettled.reason, 'ReplicaSets', loc);
 			}
 
 			if (podsSettled.status === 'fulfilled') {
@@ -112,7 +118,7 @@
 			} else {
 				if ((podsSettled.reason as any)?.name === 'AbortError') return;
 				podsData = null;
-				podsError = formatRelationError(podsSettled.reason, 'Pods');
+				podsError = formatRelationError(podsSettled.reason, 'Pods', loc);
 			}
 
 			if (eventsSettled.status === 'fulfilled') {
@@ -121,13 +127,13 @@
 			} else {
 				if ((eventsSettled.reason as any)?.name === 'AbortError') return;
 				eventsData = null;
-				eventsError = formatRelationError(eventsSettled.reason, 'Events');
+				eventsError = formatRelationError(eventsSettled.reason, 'Events', loc);
 			}
 		} catch (err: any) {
 			if (generation !== requestGeneration || controller.signal.aborted || err?.name === 'AbortError') {
 				return;
 			}
-			unexpectedError = 'Не удалось загрузить данные rollout Deployment.';
+			unexpectedError = true;
 		} finally {
 			if (generation === requestGeneration) {
 				loading = false;
@@ -153,7 +159,7 @@
 			rsData ? rsData.items : [],
 			podsData ? podsData.items : null,
 			eventsData ? eventsData.items : null,
-			{ replicaSetsTruncated: rsData?.truncated }
+			{ replicaSetsTruncated: rsData?.truncated, locale: loc }
 		)
 	);
 
@@ -175,55 +181,55 @@
 <div class="overview-scroll rollout-scroll">
 	<div class="rollout-header-bar">
 		<div class="rollout-header-meta">
-			<span class="rollout-title">Rollout Deployment (только чтение)</span>
+			<span class="rollout-title">{tr(loc, 'Rollout Deployment (только чтение)', 'Deployment Rollout (read-only)')}</span>
 			{#if fetchedAt}
 				<span class="rollout-sep" aria-hidden="true">·</span>
-				<span class="tabular-num rollout-snapshot">снимок {formatSnapshotTime(fetchedAt)}</span>
+				<span class="tabular-num rollout-snapshot">{tr(loc, 'снимок', 'snapshot')} {formatSnapshotTime(fetchedAt, loc)}</span>
 			{/if}
 		</div>
 		<div class="rollout-header-actions">
 			{#if onOpenDeploymentLogs}
 				<button type="button" class="hdr-btn" onclick={onOpenDeploymentLogs}>
-					Логи Deployment
+					{tr(loc, 'Логи Deployment', 'Deployment Logs')}
 				</button>
 			{:else if deploymentLogsHref}
-				<a class="hdr-btn" href={deploymentLogsHref}>Логи Deployment</a>
+				<a class="hdr-btn" href={deploymentLogsHref}>{tr(loc, 'Логи Deployment', 'Deployment Logs')}</a>
 			{/if}
 			<button
 				type="button"
 				class="hdr-btn hdr-btn-quiet"
 				disabled={loading}
 				onclick={() => refreshRollout(true)}
-				title="Обновить ReplicaSets, Pods и Events"
+				title={tr(loc, 'Обновить ReplicaSets, Pods и Events', 'Refresh ReplicaSets, Pods and Events')}
 			>
 				<RefreshCw size={12} class={loading ? 'spinning' : ''} aria-hidden="true" />
-				<span>Обновить</span>
+				<span>{tr(loc, 'Обновить', 'Refresh')}</span>
 			</button>
 		</div>
 	</div>
 
 	{#if unexpectedError}
 		<div class="alert alert-danger rollout-alert" role="alert">
-			<span>{unexpectedError}</span>
-			<button type="button" class="hdr-btn" onclick={() => refreshRollout(false)}>Повторить</button>
+			<span>{tr(loc, 'Не удалось загрузить данные rollout Deployment.', 'Failed to load Deployment rollout data.')}</span>
+			<button type="button" class="hdr-btn" onclick={() => refreshRollout(false)}>{tr(loc, 'Повторить', 'Retry')}</button>
 		</div>
 	{/if}
 
 	{#if view.generationStatus === 'stale' || view.generationStatus === 'unconfirmed'}
 		<div class="alert alert-warning rollout-alert" role="status">
 			<div class="rollout-alert-copy">
-				<strong>Состояние Deployment не синхронизировано по generation</strong>
+				<strong>{tr(loc, 'Состояние Deployment не синхронизировано по generation', 'Deployment status is not synchronized with generation')}</strong>
 				<span>{view.generationNote}</span>
 			</div>
 		</div>
 	{/if}
 
 	<!-- Deployment Rollout Summary -->
-	<section class="detail-section" aria-label="Сводка rollout Deployment">
+	<section class="detail-section" aria-label={tr(loc, 'Сводка rollout Deployment', 'Deployment rollout summary')}>
 		<div class="section-title">
-			<span>Состояние Deployment</span>
+			<span>{tr(loc, 'Состояние Deployment', 'Deployment Status')}</span>
 			<span class="rollout-title-meta">
-				rev {view.deploymentRevision || 'не указана'}
+				rev {view.deploymentRevision || tr(loc, 'не указана', 'not specified')}
 			</span>
 		</div>
 		<table class="kv-table">
@@ -232,39 +238,39 @@
 					<td class="kv-key">Generation / Observed</td>
 					<td class="kv-val">
 						<span class="tabular-num">
-							{view.generation ?? 'Неизвестно'} / {view.observedGeneration ?? 'Неизвестно'}
+							{view.generation ?? tr(loc, 'Неизвестно', 'Unknown')} / {view.observedGeneration ?? tr(loc, 'Неизвестно', 'Unknown')}
 						</span>
 						{#if view.generationStatus === 'stale'}
-							<span class="status-warn" style="margin-left: 8px;">(устарело)</span>
+							<span class="status-warn" style="margin-left: 8px;">{tr(loc, '(устарело)', '(stale)')}</span>
 						{:else if view.generationStatus === 'unknown' || view.generationStatus === 'unconfirmed'}
-							<span class="status-muted" style="margin-left: 8px;">(не подтверждено)</span>
+							<span class="status-muted" style="margin-left: 8px;">{tr(loc, '(не подтверждено)', '(unconfirmed)')}</span>
 						{/if}
 					</td>
 				</tr>
 				<tr>
-					<td class="kv-key">Реплики (Desired / Updated)</td>
+					<td class="kv-key">{tr(loc, 'Реплики (Desired / Updated)', 'Replicas (Desired / Updated)')}</td>
 					<td class="kv-val tabular-num">
-						{formatCount(view.desiredReplicas)} / {formatCount(view.updatedReplicas)}
+						{formatCount(view.desiredReplicas, loc)} / {formatCount(view.updatedReplicas, loc)}
 					</td>
 				</tr>
 				<tr>
-					<td class="kv-key">Готовность (Ready / Available)</td>
+					<td class="kv-key">{tr(loc, 'Готовность (Ready / Available)', 'Readiness (Ready / Available)')}</td>
 					<td class="kv-val tabular-num">
-						{formatCount(view.readyReplicas)} / {formatCount(view.availableReplicas)}
+						{formatCount(view.readyReplicas, loc)} / {formatCount(view.availableReplicas, loc)}
 						{#if view.unavailableReplicas !== null && view.unavailableReplicas > 0}
 							<span class="status-warn" style="margin-left: 8px;">
-								недоступно: {view.unavailableReplicas}
+								{tr(loc, 'недоступно', 'unavailable')}: {view.unavailableReplicas}
 							</span>
 						{/if}
 					</td>
 				</tr>
 				<tr>
-					<td class="kv-key">Образы шаблона Deployment</td>
+					<td class="kv-key">{tr(loc, 'Образы шаблона Deployment', 'Deployment template images')}</td>
 					<td class="kv-val">
 						{#if !view.deploymentTemplateAvailable}
-							<span class="status-muted">Шаблон spec.template не указан (неизвестно)</span>
+							<span class="status-muted">{tr(loc, 'Шаблон spec.template не указан (неизвестно)', 'spec.template is not specified (unknown)')}</span>
 						{:else if view.deploymentImages.length === 0}
-							<span class="status-muted">Контейнеры в шаблоне не указаны</span>
+							<span class="status-muted">{tr(loc, 'Контейнеры в шаблоне не указаны', 'No containers specified in template')}</span>
 						{:else}
 							<div class="rollout-images-list">
 								{#each view.deploymentImages as img}
@@ -277,7 +283,7 @@
 					</td>
 				</tr>
 				<tr>
-					<td class="kv-key">Текущая ReplicaSet</td>
+					<td class="kv-key">{tr(loc, 'Текущая ReplicaSet', 'Current ReplicaSet')}</td>
 					<td class="kv-val">
 						{#if view.currentReplicaSetStatus === 'identified'}
 							{@const cur = view.replicaSets.find((r) => r.uid === view.currentReplicaSetUid)}
@@ -285,7 +291,7 @@
 								{cur?.name || view.currentReplicaSetUid}
 							</span>
 						{:else}
-							<span class="status-warn" style="font-weight: 500;">Неизвестно</span>
+							<span class="status-warn" style="font-weight: 500;">{tr(loc, 'Неизвестно', 'Unknown')}</span>
 						{/if}
 						<div class="rollout-reason-note">{view.currentReplicaSetReason}</div>
 					</td>
@@ -312,40 +318,40 @@
 	{/if}
 
 	<!-- ReplicaSets Section -->
-	<section class="detail-section" aria-label="Связанные ReplicaSets">
+	<section class="detail-section" aria-label={tr(loc, 'Связанные ReplicaSets', 'Related ReplicaSets')}>
 		<div class="section-title">
 			<span>
 				ReplicaSets ({view.replicaSets.length}{#if rsData?.truncated}+{/if})
 			</span>
 			<span class="rollout-title-meta">
-				активных: {view.activeReplicaSetsCount}{#if view.oldActiveReplicaSetsCount > 0}{' '}· старых активных: {view.oldActiveReplicaSetsCount}{/if}
+				{tr(loc, 'активных', 'active')}: {view.activeReplicaSetsCount}{#if view.oldActiveReplicaSetsCount > 0}{' '}· {tr(loc, 'старых активных', 'old active')}: {view.oldActiveReplicaSetsCount}{/if}
 			</span>
 		</div>
 
 		<div class="rollout-section-body">
 			{#if loading && !rsData && !replicaSetsError}
-				<div class="rollout-state" role="status">Загрузка ReplicaSets, Pods и Events...</div>
+				<div class="rollout-state" role="status">{tr(loc, 'Загрузка ReplicaSets, Pods и Events...', 'Loading ReplicaSets, Pods and Events...')}</div>
 			{:else if replicaSetsError}
 				<div class="alert alert-danger rollout-alert" role="alert">
 					<span>{replicaSetsError.message}</span>
-					<button type="button" class="hdr-btn" onclick={() => refreshRollout(true)}>Повторить</button>
+					<button type="button" class="hdr-btn" onclick={() => refreshRollout(true)}>{tr(loc, 'Повторить', 'Retry')}</button>
 				</div>
 			{:else}
 				{#if podsError}
 					<div class="alert alert-warning rollout-alert" role="status">
 						<div class="rollout-alert-copy">
 							<span>{podsError.message}</span>
-							<span class="rollout-alert-sub">ReplicaSets и их шаблоны показаны без списка Pods.</span>
+							<span class="rollout-alert-sub">{tr(loc, 'ReplicaSets и их шаблоны показаны без списка Pods.', 'ReplicaSets and their templates are shown without Pods list.')}</span>
 						</div>
-						<button type="button" class="hdr-btn" onclick={() => refreshRollout(true)}>Повторить</button>
+						<button type="button" class="hdr-btn" onclick={() => refreshRollout(true)}>{tr(loc, 'Повторить', 'Retry')}</button>
 					</div>
 				{/if}
 
 				{#if view.replicaSets.length === 0}
 					<div class="rollout-state">
 						{rsData?.truncated
-							? 'В загруженной части списка связанные ReplicaSets не найдены.'
-							: 'Связанные ReplicaSets не найдены.'}
+							? tr(loc, 'В загруженной части списка связанные ReplicaSets не найдены.', 'No related ReplicaSets found in the loaded subset.')
+							: tr(loc, 'Связанные ReplicaSets не найдены.', 'No related ReplicaSets found.')}
 					</div>
 				{:else}
 					<div class="rollout-rs-list">
@@ -372,12 +378,12 @@
 											<span class="rollout-rs-name">{group.name}</span>
 										{/if}
 										<span class="k8s-tag k8s-tag-muted">
-											{group.revision ? `rev ${group.revision}` : 'ревизия неизвестна'}
+											{group.revision ? `rev ${group.revision}` : tr(loc, 'ревизия неизвестна', 'revision unknown')}
 										</span>
 									</div>
 									<div class="rollout-rs-counts tabular-num">
 										<span class={group.readyClass}>
-											{formatCount(group.ready)} / {formatCount(group.desired)} ready
+											{formatCount(group.ready, loc)} / {formatCount(group.desired, loc)} ready
 										</span>
 										{#if group.available !== null}
 											<span class="rollout-sep" aria-hidden="true">·</span>
@@ -390,29 +396,29 @@
 									<span class="rollout-meta-label">UID:</span>
 									<span class="rollout-mono">{group.uid}</span>
 									<span class="rollout-sep" aria-hidden="true">·</span>
-									<span class="rollout-meta-label">Шаблон:</span>
+									<span class="rollout-meta-label">{tr(loc, 'Шаблон', 'Template')}:</span>
 									<span>
 										{#if group.templateMatch === 'match'}
-											совпадает с Deployment
+											{tr(loc, 'совпадает с Deployment', 'matches Deployment')}
 										{:else if group.templateMatch === 'mismatch'}
-											отличается от Deployment
+											{tr(loc, 'отличается от Deployment', 'differs from Deployment')}
 										{:else}
-											неизвестно
+											{tr(loc, 'неизвестно', 'unknown')}
 										{/if}
 									</span>
 								</div>
 
 								<div class="rollout-rs-images">
-									<span class="rollout-meta-label">Образы:</span>
+									<span class="rollout-meta-label">{tr(loc, 'Образы', 'Images')}:</span>
 									{#if !group.templateAvailable}
-										<span class="status-muted">Шаблон spec.template отсутствует (неизвестно)</span>
+										<span class="status-muted">{tr(loc, 'Шаблон spec.template отсутствует (неизвестно)', 'spec.template missing (unknown)')}</span>
 									{:else if group.images.length === 0}
-										<span class="status-muted">Контейнеры не указаны</span>
+										<span class="status-muted">{tr(loc, 'Контейнеры не указаны', 'No containers specified')}</span>
 									{:else}
 										<div class="rollout-images-list">
 											{#each group.images as img}
 												<span class="k8s-tag" class:rollout-image-diff={img.differsFromDeployment}>
-													{img.init ? 'init/' : ''}{img.name}: {img.image}{#if img.differsFromDeployment}{' '}(отличается){/if}
+													{img.init ? 'init/' : ''}{img.name}: {img.image}{#if img.differsFromDeployment}{' '}{tr(loc, '(отличается)', '(differs)')}{/if}
 												</span>
 											{/each}
 										</div>
@@ -423,14 +429,15 @@
 									{#if group.pods.length === 0}
 										<div class="rollout-empty-pods">
 											{podsData.truncated
-												? 'В загруженной части Pod не найдены.'
-												: 'Нет Pod с controller ownerReference на эту ReplicaSet.'}
+												? tr(loc, 'В загруженной части Pod не найдены.', 'No Pods found in the loaded subset.')
+												: tr(loc, 'Нет Pod с controller ownerReference на эту ReplicaSet.', 'No Pods with controller ownerReference to this ReplicaSet.')}
 										</div>
 									{:else}
-										<ul class="rollout-pod-list" aria-label={`Pods в ReplicaSet ${group.name}`}>
+										<ul class="rollout-pod-list" aria-label={tr(loc, `Pods в ReplicaSet ${group.name}`, `Pods in ReplicaSet ${group.name}`)}>
 											{#each group.pods as item (item.uid)}
 												<li
 													class="rollout-pod-row"
+													class:relations-pod-problem={false}
 													class:rollout-pod-problem={item.severityRank <= 1}
 												>
 													<div class="rollout-pod-main">
@@ -450,7 +457,7 @@
 															</span>
 															{#if item.restarts !== null && item.restarts > 0}
 																<span class="rollout-pod-restarts tabular-num">
-																	рестартов: {item.restarts}
+																	{tr(loc, 'рестартов', 'restarts')}: {item.restarts}
 																</span>
 															{/if}
 														</div>
@@ -486,13 +493,13 @@
 	</section>
 
 	<!-- Conditions Section -->
-	<section class="detail-section" aria-label="Условия Deployment и ReplicaSets">
+	<section class="detail-section" aria-label={tr(loc, 'Условия Deployment и ReplicaSets', 'Deployment and ReplicaSets conditions')}>
 		<div class="section-title">
-			<span>Условия (Conditions · {view.conditions.length})</span>
+			<span>{tr(loc, 'Условия', 'Conditions')} (Conditions · {view.conditions.length})</span>
 		</div>
 		{#if view.conditions.length === 0}
 			<div class="rollout-section-body">
-				<div class="rollout-state">Условия status.conditions не сообщены в данных API.</div>
+				<div class="rollout-state">{tr(loc, 'Условия status.conditions не сообщены в данных API.', 'No status.conditions reported by the API.')}</div>
 			</div>
 		{:else}
 			<div class="rollout-conditions-list">
@@ -513,14 +520,14 @@
 								<span class="rollout-cond-reason">({cond.reason})</span>
 							{/if}
 							{#if cond.timestamp}
-								<span class="rollout-cond-time tabular-num">{formatAge(cond.timestamp)} назад</span>
+								<span class="rollout-cond-time tabular-num">{tr(loc, `${formatAge(cond.timestamp)} назад`, `${formatAge(cond.timestamp)} ago`)}</span>
 							{/if}
 						</div>
 						{#if cond.message}
 							<div class="rollout-cond-msg">{cond.message}</div>
 						{/if}
 						<div class="rollout-cond-source">
-							Источник: <code>{cond.source}</code>
+							{tr(loc, 'Источник', 'Source')}: <code>{cond.source}</code>
 						</div>
 					</div>
 				{/each}
@@ -529,13 +536,17 @@
 	</section>
 
 	<!-- Events Section -->
-	<section class="detail-section" aria-label="Связанные Events цепочки Deployment">
+	<section class="detail-section" aria-label={tr(loc, 'Связанные Events цепочки Deployment', 'Related Deployment chain Events')}>
 		<div class="section-title">
-			<span>Связанные Events ({eventsError ? 'недоступно' : view.events.length})</span>
+			<span>{tr(loc, 'Связанные Events', 'Related Events')} ({eventsError ? tr(loc, 'недоступно', 'unavailable') : view.events.length})</span>
 		</div>
 		<div class="rollout-section-body">
 			<div class="rollout-events-note">
-				События отфильтрованы по точным объектам цепочки (Deployment, связанные ReplicaSets и Pods) с проверкой UID. Событие фиксирует наблюдение Kubernetes и само по себе не доказывает первопричину.
+				{tr(
+					loc,
+					'События отфильтрованы по точным объектам цепочки (Deployment, связанные ReplicaSets и Pods) с проверкой UID. Событие фиксирует наблюдение Kubernetes и само по себе не доказывает первопричину.',
+					'Events are filtered to exact chain objects (Deployment, owned ReplicaSets and Pods) by UID. An event records a Kubernetes observation and does not by itself prove root cause.'
+				)}
 			</div>
 
 			{#if eventsError}
@@ -544,15 +555,15 @@
 						<AlertTriangle size={14} style="flex-shrink:0;" />
 						<span>{eventsError.message}</span>
 					</div>
-					<button type="button" class="hdr-btn" onclick={() => refreshRollout(true)}>Повторить</button>
+					<button type="button" class="hdr-btn" onclick={() => refreshRollout(true)}>{tr(loc, 'Повторить', 'Retry')}</button>
 				</div>
 			{:else if loading && !eventsData}
-				<div class="rollout-state" role="status">Загрузка связанных Events...</div>
+				<div class="rollout-state" role="status">{tr(loc, 'Загрузка связанных Events...', 'Loading related Events...')}</div>
 			{:else if view.events.length === 0}
 				<div class="rollout-state">
 					{eventsData?.truncated
-						? 'В загруженной части списка Events связанные события не найдены.'
-						: 'Связанные Events для этого Deployment и его реплик отсутствуют.'}
+						? tr(loc, 'В загруженной части списка Events связанные события не найдены.', 'No related events found in the loaded Events subset.')
+						: tr(loc, 'Связанные Events для этого Deployment и его реплик отсутствуют.', 'No related Events for this Deployment and its replicas.')}
 				</div>
 			{:else}
 				<ul class="rollout-events-list">
@@ -567,12 +578,12 @@
 									<span class="rollout-event-count tabular-num">×{ev.repeatCount}</span>
 								{/if}
 								<span class="rollout-event-time tabular-num">
-									{ev.timestamp ? `${formatAge(ev.timestamp)} назад` : 'время не указано'}
+									{ev.timestamp ? tr(loc, `${formatAge(ev.timestamp)} назад`, `${formatAge(ev.timestamp)} ago`) : tr(loc, 'время не указано', 'time not specified')}
 								</span>
 							</div>
 							<div class="rollout-event-msg">{ev.message}</div>
 							<div class="rollout-event-source">
-								<span>Источник:</span>
+								<span>{tr(loc, 'Источник', 'Source')}:</span>
 								{#if ev.targetPath}
 									<a class="detail-sub-link rollout-mono" href={ev.targetPath}>
 										{ev.targetKind}/{ev.targetName}
@@ -581,10 +592,10 @@
 									<span class="rollout-mono">{ev.targetKind}/{ev.targetName}</span>
 								{/if}
 								<span class="rollout-mono">
-									({ev.eventInvolvedUid ? `UID: ${ev.eventInvolvedUid}` : `UID в Event не указан; объект: ${ev.targetUid}`})
+									({ev.eventInvolvedUid ? `UID: ${ev.eventInvolvedUid}` : tr(loc, `UID в Event не указан; объект: ${ev.targetUid}`, `Event UID missing; target: ${ev.targetUid}`)})
 								</span>
 								{#if ev.reportingSource !== '—'}
-									<span>· компонент: {ev.reportingSource}</span>
+									<span>· {tr(loc, 'компонент', 'component')}: {ev.reportingSource}</span>
 								{/if}
 							</div>
 						</li>

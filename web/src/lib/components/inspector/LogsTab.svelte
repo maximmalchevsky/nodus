@@ -2,8 +2,9 @@
 	import { onDestroy, tick, untrack } from 'svelte';
 	import type { RawResource } from '../../api/types';
 	import { currentLogAvailability } from '../../resources/podDiagnostics';
-	import { getSharedWebSocket } from '../../api/websocket';
-	import { BoundedLogBuffer, logLRUCache, type LogEntry } from '../../api/logBuffer';
+	import { type LogEntry } from '../../api/logBuffer';
+	import { acquirePodLogStream, type PodLogStreamHandle } from '../../stores/logStreams';
+	import { localeStore, pluralizeLocale, tr } from '../../i18n';
 	import {
 		Search,
 		Pause,
@@ -21,8 +22,11 @@
 	}
 
 	let { clusterId, pod, initialContainer, onContainerChange }: Props = $props();
+	let loc = $derived($localeStore);
 
-	let buffer = new BoundedLogBuffer();
+	let streamHandle: PodLogStreamHandle | null = null;
+	let latestEntries: LogEntry[] = [];
+	let totalBufferCount = 0;
 	let visibleLines = $state<LogEntry[]>([]);
 	let viewportElem: HTMLDivElement | null = $state(null);
 	let follow = $state(true);
@@ -66,7 +70,6 @@
 	// Reactive counters and status
 	let lineCount = $state(0);
 	let streamFinished = $state(false);
-	let wsSubId: string | null = null;
 	let subscriptionError = $state<string | null>(null);
 	let cacheNotice = $state<string | null>(null);
 	let isCurrentlyCleared = $state(false);
@@ -105,31 +108,24 @@
 	});
 
 	// Availability belongs to the selected regular/init container, not the Pod phase.
-	let logAvailability = $derived(currentLogAvailability(pod, selectedContainer));
+	let logAvailability = $derived(currentLogAvailability(pod, selectedContainer, loc));
 	let containerReady = $derived(logAvailability.available);
 	let containerNotReadyReason = $derived(logAvailability.available ? null : logAvailability.reason);
 
 	function refreshVisibleLines() {
-		buffer.filterQuery = filterQuery;
-		buffer.showTimestamps = showTimestamps;
-
-		if (isPaused && pausedSnapshot !== null) {
-			if (!filterQuery || filterQuery.trim() === '') {
-				visibleLines = pausedSnapshot;
-			} else {
-				const q = filterQuery.toLowerCase();
-				visibleLines = pausedSnapshot.filter((e) => e.raw.toLowerCase().includes(q));
-			}
+		const source = isPaused && pausedSnapshot !== null ? pausedSnapshot : latestEntries;
+		if (!filterQuery || filterQuery.trim() === '') {
+			visibleLines = source;
 		} else {
-			visibleLines = buffer.getVisibleEntries();
+			const q = filterQuery.toLowerCase();
+			visibleLines = source.filter((e) => e.raw.toLowerCase().includes(q));
 		}
 
-		lineCount = isPaused && pausedSnapshot !== null ? pausedSnapshot.length : buffer.totalCount;
+		lineCount = isPaused && pausedSnapshot !== null ? pausedSnapshot.length : totalBufferCount;
 
 		// Clean up trimmed expanded IDs (only when evicted from the underlying buffer, not when temporarily filtered out)
 		if (expandedIDs.size > 0) {
-			const allBufferEntries = isPaused && pausedSnapshot !== null ? pausedSnapshot : buffer.snapshot();
-			const bufferIds = new Set(allBufferEntries.map((e) => e.id));
+			const bufferIds = new Set(source.map((e) => e.id));
 			const nextExpanded = new Set<number>();
 			for (const id of expandedIDs) {
 				if (bufferIds.has(id)) {
@@ -159,124 +155,62 @@
 		follow = atBottom;
 	}
 
-	let activeTargetKey = '';
-
-	function cacheTarget(targetKey: string) {
-		if (!targetKey) return;
-		const parts = targetKey.split(':');
-		if (parts.length === 5) {
-			const [cId, ns, name, uid, container] = parts;
-			const snapshotToSave = isPaused && pausedSnapshot !== null ? pausedSnapshot : buffer.snapshot();
-			logLRUCache.set(
-				cId,
-				ns,
-				name,
-				uid,
-				container,
-				snapshotToSave,
-				isCurrentlyCleared,
-				{
-					isPaused,
-					filterQuery,
-					showTimestamps
-				}
-			);
+	function stopSubscription() {
+		if (streamHandle) {
+			streamHandle.saveMeta({ isPaused, filterQuery, showTimestamps });
+			streamHandle.release();
+			streamHandle = null;
 		}
 	}
 
 	function activateTarget(container: string) {
-		if (activeTargetKey) {
-			cacheTarget(activeTargetKey);
-		}
 		stopSubscription();
 
+		latestEntries = [];
+		totalBufferCount = 0;
+		pausedSnapshot = null;
+		isPaused = false;
+		isCurrentlyCleared = false;
 		subscriptionError = null;
 		cacheNotice = null;
 		streamFinished = false;
 
-		if (!container || !pod.metadata.name) return;
+		if (!container || !pod.metadata.name) {
+			refreshVisibleLines();
+			return;
+		}
 
 		const podNamespace = pod.metadata.namespace || 'default';
 		const podName = pod.metadata.name;
 		const podUid = pod.metadata.uid || '';
-		activeTargetKey = `${clusterId}:${podNamespace}:${podName}:${podUid}:${container}`;
+		let initializedMeta = false;
 
-		// Check LRU cache by pod UID and container
-		const cached = logLRUCache.get(clusterId, podNamespace, podName, podUid, container);
-		let tailLines = 200;
-
-		if (cached) {
-			isPaused = cached.isPaused;
-			filterQuery = cached.filterQuery;
-			showTimestamps = cached.showTimestamps;
-			isCurrentlyCleared = cached.cleared;
-
-			if (isPaused) {
-				pausedSnapshot = [...cached.entries];
-			} else {
-				pausedSnapshot = null;
-			}
-
-			buffer.restore(cached.entries, {
-				isPaused,
-				filterQuery,
-				showTimestamps
-			});
-
-			tailLines = 0; // tail 0 on cache return
-			if (cached.cleared) {
-				cacheNotice = 'Буфер был очищен пользователем. Чтение возобновлено с новых строк.';
-			} else if (cached.entries.length > 0) {
-				cacheNotice = 'Отображаются кэшированные строки. Во время отсутствия чтение логов было приостановлено.';
-			}
-			refreshVisibleLines();
-		} else {
-			buffer.clear();
-			pausedSnapshot = null;
-			isCurrentlyCleared = false;
-			isPaused = false;
-			refreshVisibleLines();
-		}
-
-		// Container Ready Guard
-		if (!containerReady) {
-			return;
-		}
-
-		const ws = getSharedWebSocket();
-		wsSubId = ws.subscribeLogs({
-			clusterId,
-			namespace: podNamespace,
-			name: podName,
-			uid: podUid,
-			container,
-			follow: true,
-			tailLines,
-			timestamps: true,
-			onLines: (payload) => {
-				subscriptionError = null;
-				buffer.addLines(payload.lines);
+		streamHandle = acquirePodLogStream(
+			{
+				clusterId,
+				namespace: podNamespace,
+				name: podName,
+				uid: podUid,
+				container,
+				ready: containerReady
+			},
+			(snap) => {
+				latestEntries = snap.entries;
+				totalBufferCount = snap.totalCount;
+				streamFinished = snap.streamFinished;
+				subscriptionError = snap.subscriptionError;
+				cacheNotice = snap.cacheNotice;
+				isCurrentlyCleared = snap.cleared;
+				if (!initializedMeta && snap.restoredMeta) {
+					initializedMeta = true;
+					isPaused = snap.restoredMeta.isPaused;
+					filterQuery = snap.restoredMeta.filterQuery;
+					showTimestamps = snap.restoredMeta.showTimestamps;
+					pausedSnapshot = isPaused ? [...snap.entries] : null;
+				}
 				refreshVisibleLines();
-			},
-			onGap: (payload) => {
-				buffer.addGap(payload.droppedLines, payload.reason);
-				refreshVisibleLines();
-			},
-			onEnd: () => {
-				streamFinished = true;
-			},
-			onError: (err: any) => {
-				subscriptionError = err?.message || 'Ошибка потока логов';
 			}
-		});
-	}
-
-	function stopSubscription() {
-		if (wsSubId) {
-			const ws = getSharedWebSocket();
-			ws.unsubscribe(wsSubId);
-			wsSubId = null;
-		}
+		);
 	}
 
 	// Target Identity Guard:
@@ -306,43 +240,39 @@
 
 	function togglePause() {
 		if (isPaused) {
-			buffer.resume();
 			pausedSnapshot = null;
 			isPaused = false;
 		} else {
-			buffer.pause();
-			pausedSnapshot = buffer.snapshot();
+			pausedSnapshot = [...latestEntries];
 			isPaused = true;
 		}
+		streamHandle?.saveMeta({ isPaused, filterQuery, showTimestamps });
 		refreshVisibleLines();
 	}
 
 	function handleClear() {
-		buffer.clear();
+		latestEntries = [];
+		totalBufferCount = 0;
 		pausedSnapshot = isPaused ? [] : null;
 		visibleLines = [];
 		lineCount = 0;
 		expandedIDs = new Set();
 		isCurrentlyCleared = true;
 		settingsOpen = false;
-
-		const podNamespace = pod.metadata.namespace || 'default';
-		const podName = pod.metadata.name || '';
-		const podUid = pod.metadata.uid || '';
-		if (selectedContainer) {
-			logLRUCache.markCleared(clusterId, podNamespace, podName, podUid, selectedContainer, {
-				isPaused,
-				filterQuery,
-				showTimestamps
-			});
-		}
+		streamHandle?.clear({ isPaused, filterQuery, showTimestamps });
 	}
 
 	function handleSearchInput(e: Event) {
 		const target = e.target as HTMLInputElement;
 		filterQuery = target.value;
+		streamHandle?.saveMeta({ isPaused, filterQuery, showTimestamps });
 		refreshVisibleLines();
 	}
+
+	$effect(() => {
+		const meta = { isPaused, filterQuery, showTimestamps };
+		streamHandle?.saveMeta(meta);
+	});
 
 	function toggleRowExpand(id: number) {
 		const next = new Set(expandedIDs);
@@ -380,11 +310,11 @@
 	}
 
 	let statusText = $derived.by(() => {
-		if (!selectedContainer || !containerReady) return 'Поток недоступен';
-		if (subscriptionError) return 'Ошибка соединения';
-		if (streamFinished) return 'Поток завершён (EOF)';
-		if (isPaused) return 'Отображение на паузе';
-		return 'Поток активен';
+		if (!selectedContainer || !containerReady) return tr(loc, 'Поток недоступен', 'Stream unavailable');
+		if (subscriptionError) return tr(loc, 'Ошибка соединения', 'Connection error');
+		if (streamFinished) return tr(loc, 'Поток завершён (EOF)', 'Stream ended (EOF)');
+		if (isPaused) return tr(loc, 'Отображение на паузе', 'Paused');
+		return tr(loc, 'Поток активен', 'Streaming');
 	});
 
 	let statusTone = $derived.by<'error' | 'warn' | 'muted'>(() => {
@@ -394,14 +324,11 @@
 	});
 
 	onDestroy(() => {
-		if (activeTargetKey) {
-			cacheTarget(activeTargetKey);
-		}
 		stopSubscription();
 	});
 </script>
 
-<div style="display:flex; flex-direction:column; flex:1; height:100%; min-height:0; overflow:hidden;">
+<div class="log-tab-shell" style="display:flex; flex-direction:column; flex:1; height:100%; min-height:0; overflow:hidden;">
 	<!-- RAILWAY LOG TOOLBAR -->
 	<div class="railway-log-toolbar">
 		<!-- Single Container Select -->
@@ -410,8 +337,8 @@
 				class="log-container-picker"
 				value={selectedContainer}
 				onchange={handleContainerSelect}
-				aria-label="Выбор контейнера"
-				title="Контейнер"
+				aria-label={tr(loc, 'Выбор контейнера', 'Select container')}
+				title={tr(loc, 'Контейнер', 'Container')}
 			>
 				{#each containers as c}
 					<option value={c}>{c}</option>
@@ -424,8 +351,8 @@
 			<Search size={14} style="color:var(--text-muted); margin-right:6px; flex-shrink:0;" />
 			<input
 				type="search"
-				placeholder="Фильтр сообщений логов..."
-				aria-label="Поиск по логам"
+				placeholder={tr(loc, 'Фильтр сообщений логов...', 'Filter log messages...')}
+				aria-label={tr(loc, 'Поиск по логам', 'Search logs')}
 				value={filterQuery}
 				oninput={handleSearchInput}
 			/>
@@ -433,8 +360,8 @@
 				<button
 					type="button"
 					class="btn-ghost"
-					aria-label="Очистить фильтр"
-					title="Очистить фильтр"
+					aria-label={tr(loc, 'Очистить фильтр', 'Clear filter')}
+					title={tr(loc, 'Очистить фильтр', 'Clear filter')}
 					onclick={() => {
 						filterQuery = '';
 						refreshVisibleLines();
@@ -452,8 +379,8 @@
 			class:active={isPaused}
 			aria-pressed={isPaused}
 			onclick={togglePause}
-			title={isPaused ? 'Возобновить отображение' : 'Приостановить отображение'}
-			aria-label={isPaused ? 'Возобновить отображение' : 'Приостановить отображение'}
+			title={isPaused ? tr(loc, 'Возобновить отображение', 'Resume stream') : tr(loc, 'Приостановить отображение', 'Pause stream')}
+			aria-label={isPaused ? tr(loc, 'Возобновить отображение', 'Resume stream') : tr(loc, 'Приостановить отображение', 'Pause stream')}
 		>
 			{#if isPaused}
 				<Play size={13} />
@@ -463,7 +390,7 @@
 		</button>
 
 		{#if isPaused}
-			<span class="pause-pill">PAUSED</span>
+			<span class="pause-pill">{tr(loc, 'ПАУЗА', 'PAUSED')}</span>
 		{/if}
 
 		<!-- Settings button & popover -->
@@ -474,8 +401,8 @@
 				class="tool-icon-btn"
 				class:active={settingsOpen}
 				onclick={() => (settingsOpen = !settingsOpen)}
-				title="Настройки логов"
-				aria-label="Настройки логов"
+				title={tr(loc, 'Настройки логов', 'Log settings')}
+				aria-label={tr(loc, 'Настройки логов', 'Log settings')}
 				aria-haspopup="true"
 				aria-expanded={settingsOpen}
 			>
@@ -489,7 +416,7 @@
 							type="checkbox"
 							bind:checked={isWrap}
 						/>
-						<span>Перенос строк (Wrap)</span>
+						<span>{tr(loc, 'Перенос строк (Wrap)', 'Wrap lines')}</span>
 					</label>
 					<label class="pop-item">
 						<input
@@ -497,25 +424,25 @@
 							bind:checked={showTimestamps}
 							onchange={refreshVisibleLines}
 						/>
-						<span>Время (Timestamp)</span>
+						<span>{tr(loc, 'Время (Timestamp)', 'Timestamps')}</span>
 					</label>
 					<label class="pop-item">
 						<input
 							type="checkbox"
 							bind:checked={showContainerCol}
 						/>
-						<span>Колонка контейнера</span>
+						<span>{tr(loc, 'Колонка контейнера', 'Container column')}</span>
 					</label>
 					<div class="pop-divider"></div>
 					<button type="button" class="pop-action-btn" onclick={handleClear}>
-						Очистить буфер
+						{tr(loc, 'Очистить буфер', 'Clear buffer')}
 					</button>
 				</div>
 			{/if}
 		</div>
 
 		<!-- Status & Counts -->
-		<span class="log-meta-tag">{lineCount} строк</span>
+		<span class="log-meta-tag">{lineCount} {pluralizeLocale(loc, lineCount, ['строка', 'строки', 'строк'], ['line', 'lines'])}</span>
 		<span
 			class="log-meta-tag log-status-tag"
 			class:status-error={statusTone === 'error'}
@@ -556,23 +483,23 @@
 			{#if containerNotReadyReason}
 				{containerNotReadyReason}
 			{:else if filterQuery}
-				Нет строк, соответствующих фильтру «{filterQuery}».
+				{tr(loc, `Нет строк, соответствующих фильтру «${filterQuery}».`, `No lines match filter "${filterQuery}".`)}
 			{:else if subscriptionError}
-				Не удалось загрузить поток логов.
+				{tr(loc, 'Не удалось загрузить поток логов.', 'Failed to load log stream.')}
 			{:else}
-				Логи контейнера пока отсутствуют. Ожидание вывода…
+				{tr(loc, 'Логи контейнера пока отсутствуют. Ожидание вывода…', 'No container logs yet. Waiting for output…')}
 			{/if}
 		</div>
 	{:else}
 		<!-- Column headers -->
 		<div class="logs-header-cols">
 			{#if showTimestamps}
-				<div class="col-time-head">Время</div>
+				<div class="col-time-head">{tr(loc, 'Время', 'Time')}</div>
 			{/if}
 			{#if showContainerCol}
-				<div class="col-cont-head">Контейнер</div>
+				<div class="col-cont-head">{tr(loc, 'Контейнер', 'Container')}</div>
 			{/if}
-			<div class="col-msg-head">Сообщение</div>
+			<div class="col-msg-head">{tr(loc, 'Сообщение', 'Message')}</div>
 		</div>
 
 		<!-- Log lines viewport -->
@@ -627,7 +554,7 @@
 					{#if isExpanded}
 						<div class="log-inline-details">
 							<div class="log-detail-line">
-								<span class="log-detail-key">Timestamp:</span>
+								<span class="log-detail-key">{tr(loc, 'Время', 'Time')}:</span>
 								<span class="log-detail-val">{entry.timestamp || '—'}</span>
 							</div>
 							<div class="log-detail-line">
@@ -635,12 +562,12 @@
 								<span class="log-detail-val">{pod.metadata.name} ({pod.metadata.namespace || 'default'})</span>
 							</div>
 							<div class="log-detail-line">
-								<span class="log-detail-key">Container:</span>
+								<span class="log-detail-key">{tr(loc, 'Контейнер', 'Container')}:</span>
 								<span class="log-detail-val">{selectedContainer}</span>
 							</div>
 							<div class="log-detail-line">
-								<span class="log-detail-key">Line length:</span>
-								<span class="log-detail-val">{entry.raw.length} символов</span>
+								<span class="log-detail-key">{tr(loc, 'Длина строки', 'Line length')}:</span>
+								<span class="log-detail-val">{entry.raw.length} {pluralizeLocale(loc, entry.raw.length, ['символ', 'символа', 'символов'], ['char', 'chars'])}</span>
 							</div>
 						</div>
 					{/if}

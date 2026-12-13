@@ -44,6 +44,44 @@ func (f *FakeK8sServer) handleTelemetryFixture(w http.ResponseWriter, r *http.Re
 		apiFixtureJSON(w, map[string]any{"apiVersion": "v1", "kind": "APIResourceList", "groupVersion": "metrics.k8s.io/v1beta1", "resources": []any{}})
 		return true
 	}
+	if r.URL.Path == metrics+"/nodes" {
+		now := time.Now().UTC()
+		apiFixtureJSON(w, map[string]any{
+			"apiVersion": "metrics.k8s.io/v1beta1",
+			"kind":       "NodeMetricsList",
+			"items": []any{
+				map[string]any{
+					"apiVersion": "metrics.k8s.io/v1beta1",
+					"kind":       "NodeMetrics",
+					"metadata":   map[string]string{"name": "node-worker-1"},
+					"timestamp":  now,
+					"window":     "30s",
+					"usage":      map[string]string{"cpu": "750m", "memory": "256Mi"},
+				},
+			},
+		})
+		return true
+	}
+	if r.URL.Path == metrics+"/pods" || (strings.HasPrefix(r.URL.Path, metrics+"/namespaces/") && strings.HasSuffix(r.URL.Path, "/pods")) {
+		now := time.Now().UTC()
+		items := []any{}
+		if r.URL.Path == metrics+"/pods" || r.URL.Path == metrics+"/namespaces/apps/pods" {
+			items = append(items, map[string]any{
+				"apiVersion": "metrics.k8s.io/v1beta1",
+				"kind":       "PodMetrics",
+				"metadata":   map[string]string{"name": "web-frontend-7f98d", "namespace": "apps"},
+				"timestamp":  now,
+				"window":     "30s",
+				"containers": []any{map[string]any{"name": "frontend", "usage": map[string]string{"cpu": "125m", "memory": "64Mi"}}},
+			})
+		}
+		apiFixtureJSON(w, map[string]any{
+			"apiVersion": "metrics.k8s.io/v1beta1",
+			"kind":       "PodMetricsList",
+			"items":      items,
+		})
+		return true
+	}
 	if strings.HasPrefix(r.URL.Path, metrics+"/") {
 		kind := ""
 		meta := map[string]string{}

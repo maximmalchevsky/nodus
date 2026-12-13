@@ -1,5 +1,7 @@
+import { get } from 'svelte/store';
 import type { RawResource } from '../api/types';
 import { calculatePodLastRestart, calculatePodReady, calculatePodRestarts } from './schemaRegistry';
+import { localeStore, tr, type AppLocale } from '../i18n';
 
 type Fields = Record<string, unknown>;
 export const fields = (value: unknown): Fields =>
@@ -37,28 +39,42 @@ export function getPodContainers(pod: RawResource): PodContainer[] {
 	});
 }
 
-export function currentLogAvailability(pod: RawResource, name: string): { available: boolean; reason: string } {
+export function currentLogAvailability(pod: RawResource, name: string, loc: AppLocale = get(localeStore)): { available: boolean; reason: string } {
 	const container = getPodContainers(pod).find(c => c.name === name);
-	if (!container) return { available: false, reason: 'Контейнер не указан в spec Pod.' };
+	if (!container) return { available: false, reason: tr(loc, 'Контейнер не указан в spec Pod.', 'Container is not specified in Pod spec.') };
 	const state = fields(container.status.state);
 	if (state.running || state.terminated) return { available: true, reason: '' };
 	if (state.waiting) {
 		const waiting = fields(state.waiting);
-		return { available: false, reason: `Контейнер ожидает запуска: ${text(waiting.reason) || 'Waiting'}. ${text(waiting.message) || 'Причина не указана в данных Pod.'}` };
+		return {
+			available: false,
+			reason: tr(
+				loc,
+				`Контейнер ожидает запуска: ${text(waiting.reason) || 'Waiting'}. ${text(waiting.message) || 'Причина не указана в данных Pod.'}`,
+				`Container is waiting to start: ${text(waiting.reason) || 'Waiting'}. ${text(waiting.message) || 'No reason reported in Pod data.'}`
+			)
+		};
 	}
-	return { available: false, reason: 'Состояние контейнера не сообщено. Доступность текущих логов неизвестна.' };
+	return {
+		available: false,
+		reason: tr(
+			loc,
+			'Состояние контейнера не сообщено. Доступность текущих логов неизвестна.',
+			'Container state is not reported. Live log availability is unknown.'
+		)
+	};
 }
 
 const readinessConditions = new Set(['Ready', 'ContainersReady', 'Initialized', 'PodScheduled', 'PodReadyToStartContainers']);
 
-export function diagnosePod(pod: RawResource): PodObservation[] {
+export function diagnosePod(pod: RawResource, loc: AppLocale = get(localeStore)): PodObservation[] {
 	const status = fields(pod.status);
 	const phase = text(status.phase);
 	const complete = phase === 'Succeeded';
 	const result: PodObservation[] = [{
-		title: phase || 'Состояние Pod не сообщено',
+		title: phase || tr(loc, 'Состояние Pod не сообщено', 'Pod state not reported'),
 		message: [text(status.reason), text(status.message)].filter(Boolean).join(': ') ||
-			(phase === 'Pending' || phase === 'Failed' ? 'Причина не указана в данных Pod.' : ''),
+			(phase === 'Pending' || phase === 'Failed' ? tr(loc, 'Причина не указана в данных Pod.', 'No reason reported in Pod data.') : ''),
 		source: 'status.phase / status.reason / status.message',
 		severity: phase === 'Failed' ? 'error' : phase === 'Pending' || !phase ? 'warning' : 'info'
 	}];
@@ -68,32 +84,68 @@ export function diagnosePod(pod: RawResource): PodObservation[] {
 		if (!complete && readinessConditions.has(type) && value !== 'True') {
 			result.push({
 				title: `${type}: ${value}${type === 'Ready' && value === 'False' ? ' (NotReady)' : ''}`,
-				message: [text(condition.reason), text(condition.message)].filter(Boolean).join(': ') || 'Причина не указана в данных Pod.',
+				message: [text(condition.reason), text(condition.message)].filter(Boolean).join(': ') || tr(loc, 'Причина не указана в данных Pod.', 'No reason reported in Pod data.'),
 				source: `status.conditions[type=${type}]`, severity: 'warning'
 			});
 		}
 	}
 	const containers = getPodContainers(pod);
-	if (!containers.length) result.push({ title: 'Данные контейнеров отсутствуют', message: 'Причина не указана в данных Pod.', source: 'spec.containers / spec.initContainers', severity: 'warning' });
+	if (!containers.length) {
+		result.push({
+			title: tr(loc, 'Данные контейнеров отсутствуют', 'Container data is missing'),
+			message: tr(loc, 'Причина не указана в данных Pod.', 'No reason reported in Pod data.'),
+			source: 'spec.containers / spec.initContainers',
+			severity: 'warning'
+		});
+	}
 	for (const c of containers) {
 		const state = fields(c.status.state);
 		const prefix = `${c.init ? 'init / ' : ''}${c.name}`;
 		if (state.waiting) {
 			const waiting = fields(state.waiting);
 			const reason = text(waiting.reason) || 'Waiting';
-			result.push({ title: `${prefix}: ${reason}`, message: text(waiting.message) || 'Причина не указана в данных Pod.', source: `${c.source}.state.waiting`, severity: ['CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull'].includes(reason) ? 'error' : 'warning', container: c.name });
+			result.push({
+				title: `${prefix}: ${reason}`,
+				message: text(waiting.message) || tr(loc, 'Причина не указана в данных Pod.', 'No reason reported in Pod data.'),
+				source: `${c.source}.state.waiting`,
+				severity: ['CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull'].includes(reason) ? 'error' : 'warning',
+				container: c.name
+			});
 		} else if (state.terminated) {
 			const end = fields(state.terminated);
-			const code = typeof end.exitCode === 'number' ? end.exitCode : 'не указан';
+			const code = typeof end.exitCode === 'number' ? end.exitCode : tr(loc, 'не указан', 'not reported');
 			result.push({ title: `${prefix}: ${text(end.reason) || 'Terminated'} · exit ${code}`, message: text(end.message), source: `${c.source}.state.terminated`, severity: end.exitCode === 0 ? 'info' : 'error', container: c.name });
 		} else if (!state.running) {
-			result.push({ title: `${prefix}: состояние не сообщено`, message: 'Причина не указана в данных Pod.', source: `${c.source}.state`, severity: 'warning', container: c.name });
+			result.push({
+				title: `${prefix}: ${tr(loc, 'состояние не сообщено', 'state not reported')}`,
+				message: tr(loc, 'Причина не указана в данных Pod.', 'No reason reported in Pod data.'),
+				source: `${c.source}.state`,
+				severity: 'warning',
+				container: c.name
+			});
 		} else if (!complete && c.status.ready === false && !c.init) {
-			result.push({ title: `${prefix}: NotReady`, message: 'ready=false. Причина не указана в данных контейнера.', source: `${c.source}.ready`, severity: 'warning', container: c.name });
+			result.push({
+				title: `${prefix}: NotReady`,
+				message: tr(loc, 'ready=false. Причина не указана в данных контейнера.', 'ready=false. No reason reported in container data.'),
+				source: `${c.source}.ready`,
+				severity: 'warning',
+				container: c.name
+			});
 		}
 		const last = fields(fields(c.status.lastState).terminated);
 		if (Object.keys(last).length) {
-			result.push({ title: `${prefix}: последнее завершение · ${text(last.reason) || 'Terminated'} · exit ${typeof last.exitCode === 'number' ? last.exitCode : 'не указан'}`, message: [text(last.message), text(last.finishedAt)].filter(Boolean).join(' · '), source: `${c.source}.lastState.terminated`, severity: 'info', container: c.name });
+			const lastExit = typeof last.exitCode === 'number' ? last.exitCode : tr(loc, 'не указан', 'not reported');
+			result.push({
+				title: tr(
+					loc,
+					`${prefix}: последнее завершение · ${text(last.reason) || 'Terminated'} · exit ${lastExit}`,
+					`${prefix}: last termination · ${text(last.reason) || 'Terminated'} · exit ${lastExit}`
+				),
+				message: [text(last.message), text(last.finishedAt)].filter(Boolean).join(' · '),
+				source: `${c.source}.lastState.terminated`,
+				severity: 'info',
+				container: c.name
+			});
 		}
 	}
 	return result;
@@ -109,12 +161,19 @@ export interface PreviousLogAvailability {
 	source?: string;
 }
 
-export function previousLogAvailability(pod: RawResource, name: string): PreviousLogAvailability {
+export function previousLogAvailability(pod: RawResource, name: string, loc: AppLocale = get(localeStore)): PreviousLogAvailability {
 	const container = getPodContainers(pod).find(c => c.name === name);
-	if (!container) return { available: false, reason: 'Контейнер не указан в spec Pod.' };
+	if (!container) return { available: false, reason: tr(loc, 'Контейнер не указан в spec Pod.', 'Container is not specified in Pod spec.') };
 	const last = fields(fields(container.status.lastState).terminated);
 	if (!Object.keys(last).length) {
-		return { available: false, reason: 'В данных Pod нет сведений о предыдущем завершении контейнера (lastState.terminated).' };
+		return {
+			available: false,
+			reason: tr(
+				loc,
+				'В данных Pod нет сведений о предыдущем завершении контейнера (lastState.terminated).',
+				'Pod data does not report previous container termination (lastState.terminated).'
+			)
+		};
 	}
 	return {
 		available: true,
@@ -138,7 +197,7 @@ export interface PodOverviewSummary {
 	observations: PodObservation[];
 }
 
-export function summarizePodOverview(pod: RawResource): PodOverviewSummary {
+export function summarizePodOverview(pod: RawResource, loc: AppLocale = get(localeStore)): PodOverviewSummary {
 	const status = fields(pod.status);
 	const phase = text(status.phase);
 	const terminating = Boolean(pod.metadata?.deletionTimestamp);
@@ -165,7 +224,7 @@ export function summarizePodOverview(pod: RawResource): PodOverviewSummary {
 		healthKind = 'problem';
 	}
 
-	let phaseText = phase || 'Не сообщено';
+	let phaseText = phase || tr(loc, 'Не сообщено', 'Not reported');
 	if (terminating) {
 		phaseText = phase ? `Terminating (${phase})` : 'Terminating';
 	}
@@ -174,7 +233,7 @@ export function summarizePodOverview(pod: RawResource): PodOverviewSummary {
 	const readyCondStatus = readyCond ? (text(readyCond.status) || 'Unknown') : '';
 	const hasContainerReadyInfo = regularContainers.some(c => typeof c.status.ready === 'boolean');
 	const readyRatio = regularContainers.length === 0 ? '0/0' : hasContainerReadyInfo ? calculatePodReady(pod) : '';
-	let readyText = 'Не сообщено';
+	let readyText = tr(loc, 'Не сообщено', 'Not reported');
 	if (readyRatio) {
 		readyText = readyCondStatus && readyCondStatus !== 'True' ? `${readyRatio} (${readyCondStatus})` : readyRatio;
 	} else if (readyCondStatus) {

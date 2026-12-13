@@ -12,6 +12,11 @@ const transport = vi.hoisted(() => ({
 	updateResourceVersion: vi.fn()
 }));
 vi.mock('../lib/api/websocket', () => ({ getSharedWebSocket: () => transport }));
+vi.mock(import('../lib/api/portForward'), async (original) => ({
+	...(await original()),
+	portForwardEnabled: vi.fn().mockResolvedValue(false),
+	forwardPage: () => '/unused'
+}));
 
 describe('ResourceWorkbench: Selected Resource Identity & RBAC 403 Preservation', () => {
 	let container: HTMLElement;
@@ -57,14 +62,14 @@ describe('ResourceWorkbench: Selected Resource Identity & RBAC 403 Preservation'
 		filter.value = 'app-crash';
 		filter.dispatchEvent(new Event('input', { bubbles: true }));
 		const restarts = Array.from(container.querySelectorAll<HTMLButtonElement>('th button'))
-			.find(button => button.textContent === 'Restarts')!;
+			.find(button => button.textContent === 'Рестарты')!;
 		restarts.click();
 		restarts.click();
 		container.querySelector<HTMLButtonElement>('#btn-col-settings')!.click();
 		flushSync();
 
 		const age = Array.from(container.querySelectorAll<HTMLLabelElement>('.pop-col-item'))
-			.find(label => label.textContent?.trim() === 'Age')!;
+			.find(label => label.textContent?.trim() === 'Возраст')!;
 		age.querySelector('input')!.click();
 		flushSync();
 		container.querySelector<HTMLElement>('.table-container')!.scrollTop = 72;
@@ -78,8 +83,8 @@ describe('ResourceWorkbench: Selected Resource Identity & RBAC 403 Preservation'
 		await tick();
 		await tick();
 		expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe('app-crash');
-		expect(container.querySelector('th[aria-sort="descending"]')?.textContent?.trim()).toBe('Restarts');
-		expect(Array.from(container.querySelectorAll('th')).some(th => th.textContent?.trim() === 'Age')).toBe(false);
+		expect(container.querySelector('th[aria-sort="descending"]')?.textContent?.trim()).toBe('Рестарты');
+		expect(Array.from(container.querySelectorAll('th')).some(th => th.textContent?.trim() === 'Возраст')).toBe(false);
 		expect(container.querySelector('[data-resource-row="running-uid"]')).toBeNull();
 		expect(document.activeElement?.getAttribute('data-resource-row')).toBe('crash-uid');
 		await unmount(restored);
@@ -437,5 +442,7 @@ describe('ResourceWorkbench: Selected Resource Identity & RBAC 403 Preservation'
 // Telemetry lifecycle is covered separately; this suite makes no network calls.
 vi.mock(import('../lib/api/telemetry'), async original => ({
 	...await original(),
-	getMetrics: vi.fn().mockResolvedValue({ timestamp: '2026-11-20T12:00:00Z', window: '30s', usage: {}, partial: true })
+	getMetrics: vi.fn().mockResolvedValue({ timestamp: '2026-11-20T12:00:00Z', window: '30s', usage: {}, partial: true }),
+	getNodesMetrics: vi.fn().mockResolvedValue({ timestamp: '2026-11-20T12:00:00Z', window: '30s', items: [] }),
+	getPodsMetrics: vi.fn().mockResolvedValue({ timestamp: '2026-11-20T12:00:00Z', window: '30s', items: [] })
 }));

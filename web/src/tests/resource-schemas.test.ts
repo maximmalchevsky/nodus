@@ -215,9 +215,9 @@ describe('Resource Schemas & 17 Kinds Registry', () => {
 
 		// Check pod summary calculation with restarts and errors
 		const summary = podSchema.getSummary([podNoRestart, podCrashed]);
-		expect(summary.text).toContain('1 running');
-		expect(summary.text).toContain('3 restarts');
-		expect(summary.attention).toBe('1 with errors');
+		expect(summary.text).toContain('1 работают');
+		expect(summary.text).toContain('3 рестарта');
+		expect(summary.attention).toBe('1 с ошибками');
 	});
 
 	it('should format age human-readably from timestamp', () => {
@@ -246,13 +246,13 @@ describe('Resource Schemas & 17 Kinds Registry', () => {
 			{ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'a' }, spec: { replicas: 2 }, status: { readyReplicas: 0 } },
 			{ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'b' }, spec: { replicas: 1 }, status: { readyReplicas: 1 } }
 		]);
-		expect(depSummary).toEqual({ text: '1 ready', attention: '1 not ready', attentionTone: 'warn' });
+		expect(depSummary).toEqual({ text: '1 Ready', attention: '1 не готовы', attentionTone: 'warn' });
 
 		const nodeSummary = getSchema('nodes').getSummary([
 			{ apiVersion: 'v1', kind: 'Node', metadata: { name: 'n1' }, status: { conditions: [{ type: 'Ready', status: 'True' }] } },
 			{ apiVersion: 'v1', kind: 'Node', metadata: { name: 'n2' }, status: { conditions: [{ type: 'Ready', status: 'False' }] } }
 		]);
-		expect(nodeSummary).toEqual({ text: '1 ready', attention: '1 not ready' });
+		expect(nodeSummary).toEqual({ text: '1 Ready', attention: '1 NotReady' });
 
 		expect(getSchema('services').getSummary([{ apiVersion: 'v1', kind: 'Service', metadata: { name: 'svc' } }])).toEqual({ text: '' });
 
@@ -262,6 +262,6 @@ describe('Resource Schemas & 17 Kinds Registry', () => {
 			{ apiVersion: 'v1', kind: 'Event', metadata: { name: 'e3' }, type: 'Custom' } as any,
 			{ apiVersion: 'v1', kind: 'Event', metadata: { name: 'e4' } } as any
 		]);
-		expect(eventSummary).toEqual({ text: '1 normal', attention: '1 warnings', attentionTone: 'warn' });
+		expect(eventSummary).toEqual({ text: '1 Normal', attention: '1 Warning', attentionTone: 'warn' });
 	});
 });

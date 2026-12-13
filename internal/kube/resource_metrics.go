@@ -36,6 +36,20 @@ type ResourceMetrics struct {
 	Containers []ResourceUsage `json:"containers,omitempty"`
 	Partial    bool            `json:"partial"`
 }
+type ResourceMetricsItem struct {
+	Name               string        `json:"name"`
+	Namespace          string        `json:"namespace,omitempty"`
+	UID                string        `json:"uid,omitempty"`
+	Timestamp          time.Time     `json:"timestamp"`
+	Window             string        `json:"window"`
+	Usage              ResourceUsage `json:"usage"`
+	Partial            bool          `json:"partial,omitempty"`
+	MeasuredContainers []string      `json:"measuredContainers,omitempty"`
+}
+type ResourceMetricsList struct {
+	Available bool                  `json:"available"`
+	Items     []ResourceMetricsItem `json:"items"`
+}
 type metricsSample struct {
 	APIVersion string
 	Kind       string
@@ -71,6 +85,10 @@ func (c *K8sClient) telemetryHTTP() (*http.Client, error) {
 }
 
 func (c *K8sClient) metricsGET(ctx context.Context, hc *http.Client, path string) ([]byte, int, error) {
+	return c.metricsGETBounded(ctx, hc, path, 512*1024)
+}
+
+func (c *K8sClient) metricsGETBounded(ctx context.Context, hc *http.Client, path string, maxBody int64) ([]byte, int, error) {
 	u, err := url.Parse(c.restConfig.Host)
 	if err != nil {
 		return nil, 0, err
@@ -92,12 +110,11 @@ func (c *K8sClient) metricsGET(ctx context.Context, hc *http.Client, path string
 	if res.StatusCode != http.StatusOK {
 		return nil, res.StatusCode, nil
 	}
-	const maxBody = 512 * 1024
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
 	if err != nil {
 		return nil, res.StatusCode, err
 	}
-	if len(body) > maxBody {
+	if int64(len(body)) > maxBody {
 		return nil, res.StatusCode, invalidMetrics()
 	}
 	return body, res.StatusCode, nil
@@ -288,6 +305,145 @@ func (c *K8sClient) GetResourceMetrics(ctx context.Context, ns, name, uid string
 		return out, err
 	}
 	return metricsProjection(sample, current, ns)
+}
+
+func sumPodContainersUsage(sample metricsSample) (ResourceUsage, bool, []string, error) {
+	var total ResourceUsage
+	seen := make(map[string]bool)
+	measured := make([]string, 0, len(sample.Containers))
+	if len(sample.Containers) == 0 {
+		return ResourceUsage{}, true, measured, nil
+	}
+	cpuCount := 0
+	memCount := 0
+	for _, container := range sample.Containers {
+		if container.Name == "" || seen[container.Name] {
+			return ResourceUsage{}, false, nil, invalidMetrics()
+		}
+		seen[container.Name] = true
+		measured = append(measured, container.Name)
+		row, err := metricUsage(container.Name, container.Usage, nil)
+		if err != nil {
+			return ResourceUsage{}, false, nil, err
+		}
+		if row.CPU != nil {
+			cpuCount++
+			if total.CPU == nil {
+				total.CPU = &UsageValue{}
+			}
+			total.CPU.Value += row.CPU.Value
+			if math.IsInf(total.CPU.Value, 0) {
+				return ResourceUsage{}, false, nil, invalidMetrics()
+			}
+		}
+		if row.Memory != nil {
+			memCount++
+			if total.Memory == nil {
+				total.Memory = &UsageValue{}
+			}
+			total.Memory.Value += row.Memory.Value
+			if math.IsInf(total.Memory.Value, 0) {
+				return ResourceUsage{}, false, nil, invalidMetrics()
+			}
+		}
+	}
+	partial := false
+	if cpuCount < len(sample.Containers) {
+		total.CPU = nil
+		partial = true
+	}
+	if memCount < len(sample.Containers) {
+		total.Memory = nil
+		partial = true
+	}
+	return total, partial, measured, nil
+}
+
+// GetClusterMetricsList fetches NodeMetricsList or PodMetricsList in a single upstream call.
+func (c *K8sClient) GetClusterMetricsList(ctx context.Context, kind, ns string) (ResourceMetricsList, error) {
+	out := ResourceMetricsList{Available: true, Items: []ResourceMetricsItem{}}
+	if kind != "nodes" && kind != "pods" {
+		return ResourceMetricsList{}, telemetryError(400, "INVALID_REQUEST", "Invalid telemetry resource kind")
+	}
+	if kind == "pods" && ns != "" && ns != "*" && (!safePathSegment(ns) || ns == "_cluster") {
+		return ResourceMetricsList{}, telemetryError(400, "INVALID_REQUEST", "Invalid telemetry namespace")
+	}
+	hc, err := c.telemetryHTTP()
+	if err != nil {
+		return ResourceMetricsList{}, err
+	}
+	path := metricsVersionPath + "/nodes"
+	expectedKind := "NodeMetricsList"
+	if kind == "pods" {
+		expectedKind = "PodMetricsList"
+		if ns != "" && ns != "*" {
+			path = metricsVersionPath + "/namespaces/" + ns + "/pods"
+		} else {
+			path = metricsVersionPath + "/pods"
+		}
+	}
+	const maxListBody = 8 * 1024 * 1024
+	body, status, err := c.metricsGETBounded(ctx, hc, path, maxListBody)
+	if err != nil {
+		return ResourceMetricsList{}, metricsTransportError(err)
+	}
+	if status == 404 {
+		discovery, dStatus, dErr := c.metricsGET(ctx, hc, metricsVersionPath)
+		if dErr != nil {
+			return ResourceMetricsList{}, metricsTransportError(dErr)
+		}
+		if dStatus == 404 {
+			return ResourceMetricsList{}, telemetryError(404, "METRICS_API_MISSING", "Resource Metrics API is not available")
+		}
+		if dStatus != 200 {
+			return ResourceMetricsList{}, metricsHTTPError(dStatus)
+		}
+		var group metav1.APIResourceList
+		if json.Unmarshal(discovery, &group) != nil || group.Kind != "APIResourceList" || group.GroupVersion != "metrics.k8s.io/v1beta1" {
+			return ResourceMetricsList{}, invalidMetrics()
+		}
+		return out, nil
+	}
+	if status != 200 {
+		return ResourceMetricsList{}, metricsHTTPError(status)
+	}
+	var list struct {
+		APIVersion string          `json:"apiVersion"`
+		Kind       string          `json:"kind"`
+		Items      []metricsSample `json:"items"`
+	}
+	if json.Unmarshal(body, &list) != nil || list.APIVersion != "metrics.k8s.io/v1beta1" || list.Kind != expectedKind {
+		return ResourceMetricsList{}, invalidMetrics()
+	}
+	for _, sample := range list.Items {
+		window, err := time.ParseDuration(sample.Window)
+		if sample.Metadata.Name == "" || sample.Timestamp.IsZero() || err != nil || window <= 0 {
+			return ResourceMetricsList{}, invalidMetrics()
+		}
+		var usage ResourceUsage
+		var partial bool
+		var measured []string
+		if kind == "nodes" {
+			usage, err = metricUsage("", sample.Usage, nil)
+			partial = usage.CPU == nil || usage.Memory == nil
+		} else {
+			usage, partial, measured, err = sumPodContainersUsage(sample)
+		}
+		if err != nil {
+			return ResourceMetricsList{}, err
+		}
+		out.Items = append(out.Items, ResourceMetricsItem{
+			Name:               sample.Metadata.Name,
+			Namespace:          sample.Metadata.Namespace,
+			UID:                string(sample.Metadata.UID),
+			Timestamp:          sample.Timestamp,
+			Window:             sample.Window,
+			Usage:              usage,
+			Partial:            partial,
+			MeasuredContainers: measured,
+		})
+	}
+	return out, nil
 }
 
 func metricsTransportError(err error) error {

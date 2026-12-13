@@ -1,4 +1,8 @@
+import { get } from 'svelte/store';
 import type { RawResource, ResourceKind } from '../api/types';
+import { localeStore, pluralizeLocale, pluralizeRu, tr, type AppLocale } from '../i18n';
+
+export { pluralizeRu };
 
 export type ResourceScope = 'Cluster' | 'Namespaced';
 export type ResourceGroupId = 'cluster' | 'workloads' | 'network' | 'configuration' | 'storage';
@@ -55,30 +59,102 @@ export const ALL_RESOURCE_KINDS: ResourceKind[] = [
 export const RESOURCE_GROUPS: { id: ResourceGroupId; title: string; kinds: ResourceKind[] }[] = [
 	{
 		id: 'cluster',
-		title: 'Cluster',
+		title: 'Кластер',
 		kinds: ['nodes', 'namespaces', 'events']
 	},
 	{
 		id: 'workloads',
-		title: 'Workloads',
+		title: 'Нагрузки',
 		kinds: ['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs']
 	},
 	{
 		id: 'network',
-		title: 'Network',
+		title: 'Сеть',
 		kinds: ['services', 'ingresses', 'networkpolicies']
 	},
 	{
 		id: 'configuration',
-		title: 'Configuration',
+		title: 'Конфигурация',
 		kinds: ['configmaps', 'secrets']
 	},
 	{
 		id: 'storage',
-		title: 'Storage',
+		title: 'Хранилище',
 		kinds: ['persistentvolumeclaims', 'persistentvolumes']
 	}
 ];
+
+export function getSchemaSummary(kind: ResourceKind, items: RawResource[], loc: AppLocale = 'ru'): ResourceSummary {
+	if (items.length === 0) return { text: '' };
+	if (kind === 'pods') {
+		let running = 0;
+		let errors = 0;
+		let totalRestarts = 0;
+		for (const it of items) {
+			const res = calculatePodStatus(it);
+			if (res.statusClass === 'status-running') running++;
+			if (res.statusClass === 'status-error') errors++;
+			totalRestarts += calculatePodRestarts(it);
+		}
+		const runWord = pluralizeLocale(loc, running, ['работает', 'работают', 'работают'], ['running', 'running']);
+		const restartWord = pluralizeLocale(loc, totalRestarts, ['рестарт', 'рестарта', 'рестартов'], ['restart', 'restarts']);
+		const errWord = pluralizeLocale(loc, errors, ['с ошибкой', 'с ошибками', 'с ошибками'], ['with error', 'with errors']);
+		return {
+			text: `${running} ${runWord} · ${totalRestarts} ${restartWord}`,
+			attention: errors > 0 ? `${errors} ${errWord}` : undefined
+		};
+	}
+	if (kind === 'deployments' || kind === 'statefulsets') {
+		let ready = 0;
+		for (const it of items) {
+			const status = (it.status as any) || {};
+			const spec = (it.spec as any) || {};
+			if ((status.readyReplicas || 0) >= (spec.replicas ?? 1)) ready++;
+		}
+		const notReady = items.length - ready;
+		const notReadyWord = pluralizeLocale(loc, notReady, ['не готов', 'не готовы', 'не готовы'], ['not ready', 'not ready']);
+		return {
+			text: `${ready} Ready`,
+			attention: notReady > 0 ? `${notReady} ${notReadyWord}` : undefined,
+			attentionTone: 'warn'
+		};
+	}
+	if (kind === 'namespaces') {
+		let active = 0;
+		for (const it of items) {
+			if ((it.status as any)?.phase === 'Active') active++;
+		}
+		const inactive = items.length - active;
+		const activeWord = pluralizeLocale(loc, active, ['активен', 'активны', 'активны'], ['active', 'active']);
+		const inactiveWord = pluralizeLocale(loc, inactive, ['неактивен', 'неактивны', 'неактивны'], ['inactive', 'inactive']);
+		return {
+			text: `${active} ${activeWord}`,
+			attention: inactive > 0 ? `${inactive} ${inactiveWord}` : undefined,
+			attentionTone: 'warn'
+		};
+	}
+	if (kind === 'persistentvolumeclaims') {
+		let bound = 0;
+		for (const it of items) {
+			if ((it.status as any)?.phase === 'Bound') bound++;
+		}
+		const unbound = items.length - bound;
+		const unboundWord = pluralizeLocale(loc, unbound, ['не привязан', 'не привязаны', 'не привязаны'], ['unbound', 'unbound']);
+		return {
+			text: `${bound} Bound`,
+			attention: unbound > 0 ? `${unbound} ${unboundWord}` : undefined,
+			attentionTone: 'warn'
+		};
+	}
+	return SCHEMAS[kind]?.getSummary(items) ?? { text: '' };
+}
+
+export interface StatusBucket {
+	id: string;
+	label: string;
+	tone: 'running' | 'warn' | 'error' | 'muted';
+	count: number;
+}
 
 export function formatAge(timestamp?: string): string {
 	if (!timestamp) return '—';
@@ -281,12 +357,12 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
 				id: 'status',
-				header: 'Status',
+				header: 'Статус',
 				accessor: (item) => {
 					const conds = (item.status as any)?.conditions;
 					if (Array.isArray(conds)) {
@@ -306,7 +382,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'roles',
-				header: 'Roles',
+				header: 'Роли',
 				accessor: (item) => {
 					const labels = item.metadata.labels || {};
 					const roles: string[] = [];
@@ -320,12 +396,12 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'version',
-				header: 'Version',
+				header: 'Версия',
 				accessor: (item) => (item.status as any)?.nodeInfo?.kubeletVersion || '—'
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -341,8 +417,8 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			}
 			const notReady = items.length - readyCount;
 			return {
-				text: `${readyCount} ready`,
-				attention: notReady > 0 ? `${notReady} not ready` : undefined
+				text: `${readyCount} Ready`,
+				attention: notReady > 0 ? `${notReady} NotReady` : undefined
 			};
 		}
 	},
@@ -358,19 +434,19 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
 				id: 'status',
-				header: 'Status',
+				header: 'Статус',
 				accessor: (item) => (item.status as any)?.phase || 'Active',
 				renderClass: (item) =>
 					(item.status as any)?.phase === 'Active' ? 'status-running' : 'status-warn'
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -383,8 +459,8 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			}
 			const inactive = items.length - active;
 			return {
-				text: `${active} active`,
-				attention: inactive > 0 ? `${inactive} inactive` : undefined,
+				text: `${active} активны`,
+				attention: inactive > 0 ? `${inactive} неактивны` : undefined,
 				attentionTone: 'warn'
 			};
 		}
@@ -401,25 +477,25 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'lastSeen',
-				header: 'Last Seen',
+				header: 'Посл. событие',
 				accessor: (item) =>
 					formatAge((item as any).lastTimestamp || (item as any).eventTime || item.metadata.creationTimestamp)
 			},
 			{
 				id: 'type',
-				header: 'Type',
+				header: 'Тип',
 				accessor: (item) => (item as any).type || 'Normal',
 				renderClass: (item) =>
 					(item as any).type === 'Warning' ? 'status-warn' : 'status-muted'
 			},
 			{
 				id: 'reason',
-				header: 'Reason',
+				header: 'Причина',
 				accessor: (item) => (item as any).reason || '—'
 			},
 			{
 				id: 'object',
-				header: 'Object',
+				header: 'Объект',
 				accessor: (item) => {
 					const inv = (item as any).involvedObject;
 					if (!inv) return '—';
@@ -428,7 +504,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'message',
-				header: 'Message',
+				header: 'Сообщение',
 				accessor: (item) => (item as any).message || '—'
 			}
 		],
@@ -442,8 +518,8 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 				else if (eventType === 'Normal') normal++;
 			}
 			return {
-				text: normal > 0 ? `${normal} normal` : '',
-				attention: warnings > 0 ? `${warnings} warnings` : undefined,
+				text: normal > 0 ? `${normal} Normal` : '',
+				attention: warnings > 0 ? `${warnings} Warning` : undefined,
 				attentionTone: 'warn'
 			};
 		}
@@ -460,7 +536,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -470,7 +546,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'status',
-				header: 'Status',
+				header: 'Статус',
 				accessor: (item) => {
 					const { status, statusClass } = calculatePodStatus(item);
 					return status === 'Running' && statusClass === 'status-warn' ? 'Not ready' : status;
@@ -485,20 +561,20 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'restarts',
-				header: 'Restarts',
+				header: 'Рестарты',
 				align: 'right',
 				accessor: (item) => calculatePodRestarts(item)
 			},
 			{
 				id: 'lastRestart',
-				header: 'Last Restart',
+				header: 'Посл. рестарт',
 				align: 'right',
 				defaultVisible: false,
 				accessor: (item) => calculatePodLastRestart(item)
 			},
 			{
 				id: 'reason',
-				header: 'Reason',
+				header: 'Причина',
 				defaultVisible: false,
 				accessor: (item) => calculatePodReason(item)
 			},
@@ -510,7 +586,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -527,8 +603,8 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 				totalRestarts += calculatePodRestarts(it);
 			}
 			return {
-				text: `${running} running · ${totalRestarts} restarts`,
-				attention: errors > 0 ? `${errors} with errors` : undefined
+				text: `${running} работают · ${totalRestarts} ${pluralizeRu(totalRestarts, 'рестарт', 'рестарта', 'рестартов')}`,
+				attention: errors > 0 ? `${errors} с ошибками` : undefined
 			};
 		}
 	},
@@ -544,7 +620,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -570,19 +646,19 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'upToDate',
-				header: 'Up-to-date',
+				header: 'Актуальные',
 				align: 'right',
 				accessor: (item) => (item.status as any)?.updatedReplicas ?? 0
 			},
 			{
 				id: 'available',
-				header: 'Available',
+				header: 'Доступны',
 				align: 'right',
 				accessor: (item) => (item.status as any)?.availableReplicas ?? 0
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -597,8 +673,8 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			}
 			const notReady = items.length - ready;
 			return {
-				text: `${ready} ready`,
-				attention: notReady > 0 ? `${notReady} not ready` : undefined,
+				text: `${ready} Ready`,
+				attention: notReady > 0 ? `${notReady} не готовы` : undefined,
 				attentionTone: 'warn'
 			};
 		}
@@ -615,7 +691,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -625,13 +701,13 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'desired',
-				header: 'Desired',
+				header: 'Желаемые',
 				align: 'right',
 				accessor: (item) => (item.spec as any)?.replicas ?? 0
 			},
 			{
 				id: 'current',
-				header: 'Current',
+				header: 'Текущие',
 				align: 'right',
 				accessor: (item) => (item.status as any)?.replicas ?? 0
 			},
@@ -643,7 +719,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -662,7 +738,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -687,7 +763,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -702,8 +778,8 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			}
 			const notReady = items.length - ready;
 			return {
-				text: `${ready} ready`,
-				attention: notReady > 0 ? `${notReady} not ready` : undefined,
+				text: `${ready} Ready`,
+				attention: notReady > 0 ? `${notReady} не готовы` : undefined,
 				attentionTone: 'warn'
 			};
 		}
@@ -720,7 +796,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -730,13 +806,13 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'desired',
-				header: 'Desired',
+				header: 'Желаемые',
 				align: 'right',
 				accessor: (item) => (item.status as any)?.desiredNumberScheduled ?? 0
 			},
 			{
 				id: 'current',
-				header: 'Current',
+				header: 'Текущие',
 				align: 'right',
 				accessor: (item) => (item.status as any)?.currentNumberScheduled ?? 0
 			},
@@ -748,19 +824,19 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'upToDate',
-				header: 'Up-to-date',
+				header: 'Актуальные',
 				align: 'right',
 				accessor: (item) => (item.status as any)?.updatedNumberScheduled ?? 0
 			},
 			{
 				id: 'available',
-				header: 'Available',
+				header: 'Доступны',
 				align: 'right',
 				accessor: (item) => (item.status as any)?.numberAvailable ?? 0
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -779,7 +855,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -789,7 +865,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'completions',
-				header: 'Completions',
+				header: 'Завершения',
 				align: 'right',
 				accessor: (item) => {
 					const status = (item.status as any) || {};
@@ -804,7 +880,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'duration',
-				header: 'Duration',
+				header: 'Длительность',
 				align: 'right',
 				accessor: (item) => {
 					const status = (item.status as any) || {};
@@ -819,7 +895,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -838,7 +914,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -848,29 +924,29 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'schedule',
-				header: 'Schedule',
+				header: 'Расписание',
 				accessor: (item) => (item.spec as any)?.schedule || '—'
 			},
 			{
 				id: 'suspend',
-				header: 'Suspend',
-				accessor: (item) => ((item.spec as any)?.suspend ? 'True' : 'False')
+				header: 'Пауза',
+				accessor: (item) => ((item.spec as any)?.suspend ? tr(get(localeStore), 'Да', 'Yes') : tr(get(localeStore), 'Нет', 'No'))
 			},
 			{
 				id: 'active',
-				header: 'Active',
+				header: 'Активные',
 				align: 'right',
 				accessor: (item) => ((item.status as any)?.active || []).length
 			},
 			{
 				id: 'lastSchedule',
-				header: 'Last Schedule',
+				header: 'Посл. запуск',
 				align: 'right',
 				accessor: (item) => formatAge((item.status as any)?.lastScheduleTime)
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -889,7 +965,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -899,7 +975,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'type',
-				header: 'Type',
+				header: 'Тип',
 				accessor: (item) => (item.spec as any)?.type || 'ClusterIP'
 			},
 			{
@@ -924,12 +1000,12 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'ports',
-				header: 'Ports',
+				header: 'Порты',
 				accessor: (item) => formatPorts(item.spec as any)
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -948,7 +1024,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -958,7 +1034,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'class',
-				header: 'Class',
+				header: 'Класс',
 				accessor: (item) =>
 					(item.spec as any)?.ingressClassName ||
 					item.metadata.annotations?.['kubernetes.io/ingress.class'] ||
@@ -966,17 +1042,17 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'hosts',
-				header: 'Hosts',
+				header: 'Хосты',
 				accessor: (item) => formatIngressHosts(item.spec as any)
 			},
 			{
 				id: 'address',
-				header: 'Address',
+				header: 'Адрес',
 				accessor: (item) => formatIngressEndpoints(item.status as any)
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -995,7 +1071,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -1018,7 +1094,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -1037,7 +1113,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -1047,7 +1123,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'data',
-				header: 'Data',
+				header: 'Данные',
 				align: 'right',
 				accessor: (item) => {
 					const data = (item as any).data || {};
@@ -1057,7 +1133,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -1076,7 +1152,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -1086,12 +1162,12 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'type',
-				header: 'Type',
+				header: 'Тип',
 				accessor: (item) => (item as any).type || 'Opaque'
 			},
 			{
 				id: 'data',
-				header: 'Data',
+				header: 'Данные',
 				align: 'right',
 				accessor: (item) => {
 					const dataKeys = (item as any).dataKeys;
@@ -1107,7 +1183,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -1126,7 +1202,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
@@ -1136,19 +1212,19 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'status',
-				header: 'Status',
+				header: 'Статус',
 				accessor: (item) => (item.status as any)?.phase || 'Pending',
 				renderClass: (item) =>
 					(item.status as any)?.phase === 'Bound' ? 'status-running' : 'status-warn'
 			},
 			{
 				id: 'volume',
-				header: 'Volume',
+				header: 'Том',
 				accessor: (item) => (item.spec as any)?.volumeName || '—'
 			},
 			{
 				id: 'capacity',
-				header: 'Capacity',
+				header: 'Ёмкость',
 				accessor: (item) =>
 					(item.status as any)?.capacity?.storage ||
 					(item.spec as any)?.resources?.requests?.storage ||
@@ -1156,7 +1232,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'accessModes',
-				header: 'Access Modes',
+				header: 'Режимы доступа',
 				accessor: (item) => ((item.spec as any)?.accessModes || []).join(', ') || '—'
 			},
 			{
@@ -1166,7 +1242,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -1179,8 +1255,8 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			}
 			const unbound = items.length - bound;
 			return {
-				text: `${bound} bound`,
-				attention: unbound > 0 ? `${unbound} unbound` : undefined,
+				text: `${bound} Bound`,
+				attention: unbound > 0 ? `${unbound} не привязаны` : undefined,
 				attentionTone: 'warn'
 			};
 		}
@@ -1197,27 +1273,27 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		columns: [
 			{
 				id: 'name',
-				header: 'Name',
+				header: 'Имя',
 				accessor: (item) => item.metadata.name || '—'
 			},
 			{
 				id: 'capacity',
-				header: 'Capacity',
+				header: 'Ёмкость',
 				accessor: (item) => (item.spec as any)?.capacity?.storage || '—'
 			},
 			{
 				id: 'accessModes',
-				header: 'Access Modes',
+				header: 'Режимы доступа',
 				accessor: (item) => ((item.spec as any)?.accessModes || []).join(', ') || '—'
 			},
 			{
 				id: 'reclaimPolicy',
-				header: 'Reclaim Policy',
+				header: 'Политика возврата',
 				accessor: (item) => (item.spec as any)?.persistentVolumeReclaimPolicy || '—'
 			},
 			{
 				id: 'status',
-				header: 'Status',
+				header: 'Статус',
 				accessor: (item) => (item.status as any)?.phase || 'Available',
 				renderClass: (item) =>
 					(item.status as any)?.phase === 'Bound' ? 'status-running' : 'status-muted'
@@ -1237,7 +1313,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			},
 			{
 				id: 'age',
-				header: 'Age',
+				header: 'Возраст',
 				align: 'right',
 				accessor: (item) => formatAge(item.metadata.creationTimestamp)
 			}
@@ -1245,6 +1321,104 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 		getSummary: () => ({ text: '' })
 	}
 };
+
+export function itemStatusBucket(
+	kind: ResourceKind,
+	item: RawResource,
+	loc: AppLocale = 'ru'
+): { id: string; label: string; tone: StatusBucket['tone'] } | null {
+	switch (kind) {
+		case 'pods': {
+			const res = calculatePodStatus(item);
+			if (res.statusClass === 'status-running') return { id: 'running', label: loc === 'en' ? 'Running' : 'Работают', tone: 'running' };
+			if (res.statusClass === 'status-error') return { id: 'error', label: loc === 'en' ? 'Errors' : 'Ошибки', tone: 'error' };
+			if (res.statusClass === 'status-warn') return { id: 'warn', label: loc === 'en' ? 'Not ready' : 'Не готовы', tone: 'warn' };
+			if (res.status === 'Completed' || (item.status as any)?.phase === 'Succeeded') {
+				return { id: 'completed', label: loc === 'en' ? 'Completed' : 'Завершены', tone: 'muted' };
+			}
+			return { id: 'unknown', label: loc === 'en' ? 'Unknown' : 'Неизвестно', tone: 'muted' };
+		}
+		case 'nodes': {
+			const conds = (item.status as any)?.conditions;
+			const ready = Array.isArray(conds) && conds.some((c: any) => c.type === 'Ready' && c.status === 'True');
+			return ready
+				? { id: 'ready', label: 'Ready', tone: 'running' }
+				: { id: 'notready', label: 'NotReady', tone: 'error' };
+		}
+		case 'namespaces': {
+			const active = (item.status as any)?.phase === 'Active';
+			return active
+				? { id: 'active', label: loc === 'en' ? 'Active' : 'Активны', tone: 'running' }
+				: { id: 'inactive', label: loc === 'en' ? 'Inactive' : 'Неактивны', tone: 'warn' };
+		}
+		case 'events': {
+			const isWarn = (item as any).type === 'Warning';
+			return isWarn
+				? { id: 'warning', label: 'Warning', tone: 'warn' }
+				: { id: 'normal', label: 'Normal', tone: 'muted' };
+		}
+		case 'deployments':
+		case 'statefulsets': {
+			const status = (item.status as any) || {};
+			const spec = (item.spec as any) || {};
+			const ready = (status.readyReplicas || 0) >= (spec.replicas ?? 1);
+			return ready
+				? { id: 'ready', label: 'Ready', tone: 'running' }
+				: { id: 'notready', label: loc === 'en' ? 'Not ready' : 'Не готовы', tone: 'warn' };
+		}
+		case 'jobs': {
+			const status = (item.status as any) || {};
+			const spec = (item.spec as any) || {};
+			const conds = Array.isArray(status.conditions) ? status.conditions : [];
+			const isComplete =
+				conds.some((c: any) => c.type === 'Complete' && c.status === 'True') ||
+				(status.succeeded || 0) >= (spec.completions ?? 1);
+			if (isComplete) {
+				return { id: 'complete', label: loc === 'en' ? 'Completed' : 'Завершены', tone: 'running' };
+			}
+			const isFailed =
+				conds.some((c: any) => c.type === 'Failed' && c.status === 'True') ||
+				((status.failed || 0) > 0 && !(status.active > 0));
+			if (isFailed) {
+				return { id: 'failed', label: loc === 'en' ? 'Failed' : 'Ошибки', tone: 'error' };
+			}
+			return { id: 'active', label: loc === 'en' ? 'Active' : 'В работе', tone: 'warn' };
+		}
+		case 'persistentvolumeclaims': {
+			const phase = (item.status as any)?.phase;
+			if (phase === 'Bound') return { id: 'bound', label: 'Bound', tone: 'running' };
+			if (phase === 'Lost') return { id: 'lost', label: 'Lost', tone: 'error' };
+			return { id: 'other', label: loc === 'en' ? 'Unbound' : 'Не привязаны', tone: 'warn' };
+		}
+		case 'persistentvolumes': {
+			const phase = (item.status as any)?.phase;
+			if (phase === 'Bound') return { id: 'bound', label: 'Bound', tone: 'running' };
+			if (phase === 'Available') return { id: 'available', label: 'Available', tone: 'muted' };
+			if (phase === 'Failed') return { id: 'failed', label: 'Failed', tone: 'error' };
+			return { id: 'other', label: phase || (loc === 'en' ? 'Released' : 'Освобождены'), tone: 'warn' };
+		}
+		default:
+			return null;
+	}
+}
+
+export function getStatusBuckets(kind: ResourceKind, items: RawResource[], loc: AppLocale = 'ru'): StatusBucket[] {
+	if (items.length === 0) return [];
+	const order: string[] = [];
+	const map = new Map<string, StatusBucket>();
+	for (const item of items) {
+		const info = itemStatusBucket(kind, item, loc);
+		if (!info) return [];
+		const existing = map.get(info.id);
+		if (existing) {
+			existing.count += 1;
+		} else {
+			order.push(info.id);
+			map.set(info.id, { ...info, count: 1 });
+		}
+	}
+	return order.map((id) => map.get(id)!);
+}
 
 export function getSchema(kind: ResourceKind): ResourceSchema {
 	const schema = SCHEMAS[kind];

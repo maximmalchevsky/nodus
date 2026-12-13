@@ -344,7 +344,7 @@ describe('Full-page Detail View & Railway Log Explorer', () => {
 		const restoredRows = container.querySelectorAll('.log-row-main');
 		expect(restoredRows.length).toBe(2);
 		expect(container.querySelector('.log-inline-details')).not.toBeNull();
-		expect(container.textContent).toContain('Line length:');
+		expect(container.textContent).toContain('Длина строки:');
 
 		unmount(app);
 	});

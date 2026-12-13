@@ -1,8 +1,10 @@
+import { get } from 'svelte/store';
 import { ApiClientError, request } from '../api/client';
 import type { RawResource } from '../api/types';
 import { fetchBoundedNamespaceResources, formatRelationError } from './deploymentRelations';
 import { fields } from './podDiagnostics';
 import { resourceReferencePath } from './resourceLinks';
+import { localeStore, tr, type AppLocale } from '../i18n';
 
 type EndpointState = 'ready' | 'not-ready' | 'terminating' | 'unknown';
 
@@ -31,31 +33,42 @@ export function selectedServicePods(service: RawResource, pods: RawResource[]) {
 	);
 }
 
-export function serviceEndpointLabel(evidence: EndpointEvidence | undefined, uid?: string) {
-	if (!evidence || evidence.truncated || !uid) return { text: 'Неизвестно', tone: 'status-muted' };
+export function serviceEndpointLabel(
+	evidence: EndpointEvidence | undefined,
+	uid?: string,
+	loc: AppLocale = get(localeStore)
+) {
+	if (!evidence || evidence.truncated || !uid) {
+		return { text: tr(loc, 'Неизвестно', 'Unknown'), tone: 'status-muted' };
+	}
 	const state = Object.hasOwn(evidence.pods, uid) ? evidence.pods[uid] : undefined;
 	switch (state) {
 		case 'ready': return evidence.publishNotReadyAddresses
-			? { text: 'Опубликован', tone: 'status-muted' }
-			: { text: 'Готов', tone: 'status-running' };
-		case 'not-ready': return { text: 'Не готов', tone: 'status-warn' };
-		case 'terminating': return { text: 'Завершается', tone: 'status-warn' };
-		case 'unknown': return { text: 'Неизвестно', tone: 'status-muted' };
-		default: return { text: 'Нет endpoint', tone: 'status-muted' };
+			? { text: tr(loc, 'Опубликован', 'Published'), tone: 'status-muted' }
+			: { text: tr(loc, 'Готов', 'Ready'), tone: 'status-running' };
+		case 'not-ready': return { text: tr(loc, 'Не готов', 'Not ready'), tone: 'status-warn' };
+		case 'terminating': return { text: tr(loc, 'Завершается', 'Terminating'), tone: 'status-warn' };
+		case 'unknown': return { text: tr(loc, 'Неизвестно', 'Unknown'), tone: 'status-muted' };
+		default: return { text: tr(loc, 'Нет endpoint', 'No endpoint'), tone: 'status-muted' };
 	}
 }
 
-function endpointError(error: unknown) {
+function endpointError(error: unknown, loc: AppLocale = get(localeStore)) {
 	if (error instanceof ApiClientError && error.code === 'ENDPOINT_SLICES_UNAVAILABLE') {
-		return 'API EndpointSlice недоступен в этом кластере.';
+		return tr(loc, 'API EndpointSlice недоступен в этом кластере.', 'EndpointSlice API is unavailable in this cluster.');
 	}
 	if (error instanceof ApiClientError && error.status === 409) {
-		return 'Service был заменён. Откройте его карточку заново.';
+		return tr(loc, 'Service был заменён. Откройте его карточку заново.', 'Service was replaced. Re-open its inspector.');
 	}
-	return formatRelationError(error, 'EndpointSlice').message;
+	return formatRelationError(error, 'EndpointSlice', loc).message;
 }
 
-export async function loadServiceRelations(clusterId: string, service: RawResource, signal: AbortSignal) {
+export async function loadServiceRelations(
+	clusterId: string,
+	service: RawResource,
+	signal: AbortSignal,
+	loc: AppLocale = get(localeStore)
+) {
 	const { name, namespace, uid } = service.metadata;
 	if (!namespace || !uid) throw new Error('Missing Service identity');
 	const path = [clusterId, namespace, name].map(encodeURIComponent);
@@ -72,7 +85,7 @@ export async function loadServiceRelations(clusterId: string, service: RawResour
 		podsIncomplete: pods.status === 'fulfilled' && pods.value.truncated,
 		podsError: pods.status === 'rejected' ? formatRelationError(pods.reason, 'Pods').message : '',
 		endpoints: endpoints.status === 'fulfilled' ? endpoints.value : undefined,
-		endpointError: endpoints.status === 'rejected' ? endpointError(endpoints.reason) : ''
+		endpointError: endpoints.status === 'rejected' ? endpointError(endpoints.reason, loc) : ''
 	};
 }
 

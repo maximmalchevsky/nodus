@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import type { RawResource } from '../../api/types';
+	import { localeStore, pluralizeLocale, tr, type AppLocale } from '../../i18n';
 	import { getSharedWebSocket, type WSConnectionStatus } from '../../api/websocket';
 	import {
 		BoundedLogBuffer,
@@ -9,6 +10,12 @@
 		type LogEntry,
 		type LogEntrySource
 	} from '../../api/logBuffer';
+	import {
+		acquirePodLogStream,
+		getPersistedDeploymentSession,
+		savePersistedDeploymentSession,
+		type PodLogStreamHandle
+	} from '../../stores/logStreams';
 	import {
 		MAX_DEPLOYMENT_LOG_SOURCES,
 		SERVER_MAX_WS_SUBSCRIPTIONS,
@@ -34,9 +41,11 @@
 	interface Props {
 		clusterId: string;
 		deployment: RawResource;
+		persistKey?: string;
 	}
 
-	let { clusterId, deployment }: Props = $props();
+	let { clusterId, deployment, persistKey }: Props = $props();
+	let loc = $derived($localeStore);
 
 	let buffer = new BoundedLogBuffer();
 	let visibleLines = $state<LogEntry[]>([]);
@@ -63,17 +72,17 @@
 	// Source candidates & active subscriptions
 	let loadingSources = $state(true);
 	let sourcesResult = $state<DeploymentLogSourcesResult | null>(null);
-	let unexpectedSourceError = $state<string | null>(null);
+	let unexpectedSourceError = $state(false);
 	let sourcePickerOpen = $state(true);
 	let activeSources = $state<ActiveLogSourceState[]>([]);
 	let wsReconnecting = $state(false);
-	let reconcileNotice = $state<string | null>(null);
+	let reconcileNotice = $state(false);
 	let nextColorCursor = 0;
 
 	let lastIdentity = '';
 	let sourceRequestGen = 0;
 	let sourceAbortController: AbortController | null = null;
-	let ownedSubIds = new Set<string>();
+	let sourceHandles = new Map<string, PodLogStreamHandle>();
 	let removeWsListener: (() => void) | null = null;
 
 	$effect(() => {
@@ -145,22 +154,22 @@
 		follow = viewportElem.scrollHeight - viewportElem.scrollTop - viewportElem.clientHeight < 30;
 	}
 
-	function unsubscribeOne(subId: string | null) {
-		if (!subId) return;
-		ownedSubIds.delete(subId);
-		const ws = getSharedWebSocket();
-		ws.unsubscribe(subId);
+	function unsubscribeOne(key: string) {
+		const handle = sourceHandles.get(key);
+		if (handle) {
+			sourceHandles.delete(key);
+			handle.release({ skipCache: true });
+		}
 	}
 
 	function unsubscribeAllOwned() {
-		const ws = getSharedWebSocket();
-		for (const id of Array.from(ownedSubIds)) {
-			ws.unsubscribe(id);
+		for (const handle of sourceHandles.values()) {
+			handle.release({ skipCache: true });
 		}
-		ownedSubIds.clear();
+		sourceHandles.clear();
 		activeSources = [];
 		wsReconnecting = false;
-		reconcileNotice = null;
+		reconcileNotice = false;
 	}
 
 	function updateSource(key: string, updater: (prev: ActiveLogSourceState) => ActiveLogSourceState) {
@@ -193,14 +202,22 @@
 		}
 	}
 
-	function addSource(candidate: DeploymentLogCandidate) {
+	function addSource(
+		candidate: DeploymentLogCandidate,
+		options?: { tailLines?: number; colorIndex?: number; restoreOnlyStatus?: ActiveLogSourceState }
+	) {
+		if (options?.restoreOnlyStatus) {
+			if (!activeSources.some((s) => s.key === candidate.key)) {
+				activeSources = [...activeSources, { ...options.restoreOnlyStatus, subId: null }];
+			}
+			return;
+		}
 		if (!candidate.canStream || !candidate.podUid) return;
 		if (activeSources.some((s) => s.key === candidate.key)) return;
 		if (activeSources.length >= MAX_DEPLOYMENT_LOG_SOURCES) return;
 
 		ensureWsListener();
-		const colorIndex = nextColorCursor % 4;
-		nextColorCursor += 1;
+		const colorIndex = options?.colorIndex ?? nextColorCursor++ % 4;
 
 		const sourceMeta: LogEntrySource = {
 			key: candidate.key,
@@ -225,99 +242,139 @@
 		};
 		activeSources = [...activeSources, initialState];
 
-		const ws = getSharedWebSocket();
-		let currentSubId = '';
-		const isCurrentSub = () =>
-			Boolean(currentSubId) &&
-			ownedSubIds.has(currentSubId) &&
-			activeSources.some((s) => s.key === candidate.key && s.subId === currentSubId);
+		let initialSyncDone = false;
+		let handle: PodLogStreamHandle | null = null;
+		const isCurrentHandle = () =>
+			Boolean(handle) &&
+			sourceHandles.get(candidate.key) === handle &&
+			activeSources.some((s) => s.key === candidate.key);
 
-		currentSubId = ws.subscribeLogs({
-			clusterId,
-			namespace: candidate.namespace,
-			name: candidate.podName,
-			uid: candidate.podUid,
-			container: candidate.container,
-			follow: true,
-			tailLines: 200,
-			timestamps: true,
-			onSubscribed: () => {
-				if (!isCurrentSub()) return;
-				const current = activeSources.find((s) => s.key === candidate.key);
-				const resumedFromReconnect = current?.status === 'reconnecting';
-				updateSource(candidate.key, (src) =>
-					src.subId === currentSubId
-						? {
-								...src,
-								status: 'active',
-								errorMessage: undefined,
-								reconnectedWithPossibleGap: src.reconnectedWithPossibleGap || resumedFromReconnect
-							}
-						: src
-				);
-				if (resumedFromReconnect) {
-					buffer.addNotice(
-						'Соединение восстановлено (tailLines=0): за время разрыва возможен пропуск строк.',
-						sourceMeta,
-						'reconnect-gap'
+		handle = acquirePodLogStream(
+			{
+				clusterId,
+				namespace: candidate.namespace,
+				name: candidate.podName,
+				uid: candidate.podUid,
+				container: candidate.container,
+				ready: candidate.canStream
+			},
+			(snap) => {
+				// Ignore passive subsequent snapshot updates after initial attach (raw events feed our combined buffer).
+				if (initialSyncDone || !isCurrentHandle()) return;
+				initialSyncDone = true;
+
+				if (snap.rawError) {
+					const message = formatLogStreamError(snap.rawError);
+					updateSource(candidate.key, (src) => ({
+						...src,
+						subId: null,
+						status: 'error',
+						errorMessage: message
+					}));
+					unsubscribeOne(candidate.key);
+					return;
+				}
+				if (snap.streamFinished) {
+					updateSource(candidate.key, (src) => ({ ...src, subId: null, status: 'eof' }));
+					unsubscribeOne(candidate.key);
+					return;
+				}
+				if (snap.entries.length > 0 && options?.tailLines !== 0) {
+					buffer.addLines(
+						snap.entries.filter((e) => !e.isGap).map((e) => e.raw),
+						sourceMeta
 					);
+					updateSource(candidate.key, (src) => ({
+						...src,
+						subId: snap.subId,
+						status: snap.subId ? 'active' : src.status,
+						lineCount: snap.entries.length
+					}));
 					refreshVisibleLines();
 				}
 			},
-			onLines: (payload) => {
-				if (!isCurrentSub()) return;
-				updateSource(candidate.key, (src) =>
-					src.subId === currentSubId
-						? {
-								...src,
-								status: 'active',
-								errorMessage: undefined,
-								lineCount: src.lineCount + payload.lines.length
-							}
-						: src
-				);
-				buffer.addLines(payload.lines, sourceMeta);
-				refreshVisibleLines();
-			},
-			onGap: (payload) => {
-				if (!isCurrentSub()) return;
-				updateSource(candidate.key, (src) =>
-					src.subId === currentSubId
-						? { ...src, droppedLines: src.droppedLines + payload.droppedLines }
-						: src
-				);
-				buffer.addGap(payload.droppedLines, payload.reason, sourceMeta);
-				refreshVisibleLines();
-			},
-			onEnd: () => {
-				if (!isCurrentSub()) return;
-				updateSource(candidate.key, (src) =>
-					src.subId === currentSubId
-						? { ...src, subId: null, status: 'eof' }
-						: src
-				);
-				unsubscribeOne(currentSubId);
-			},
-			onError: (err) => {
-				if (!isCurrentSub()) return;
-				const message = formatLogStreamError(err);
-				updateSource(candidate.key, (src) =>
-					src.subId === currentSubId
-						? { ...src, subId: null, status: 'error', errorMessage: message }
-						: src
-				);
-				unsubscribeOne(currentSubId);
+			{
+				tailLines: options?.tailLines ?? 200,
+				onRawEvent: (ev) => {
+					if (!isCurrentHandle()) return;
+					if (ev.type === 'subscribed') {
+						const current = activeSources.find((s) => s.key === candidate.key);
+						const resumedFromReconnect = current?.status === 'reconnecting';
+						updateSource(candidate.key, (src) => ({
+							...src,
+							status: 'active',
+							errorMessage: undefined,
+							reconnectedWithPossibleGap: src.reconnectedWithPossibleGap || resumedFromReconnect
+						}));
+						if (resumedFromReconnect) {
+							buffer.addNotice(
+								tr(
+									loc,
+									'Соединение восстановлено (tailLines=0): за время разрыва возможен пропуск строк.',
+									'Connection restored (tailLines=0): lines may have been missed during disconnect.'
+								),
+								sourceMeta,
+								'reconnect-gap'
+							);
+							refreshVisibleLines();
+						}
+					} else if (ev.type === 'lines') {
+						updateSource(candidate.key, (src) => ({
+							...src,
+							status: 'active',
+							errorMessage: undefined,
+							lineCount: src.lineCount + ev.lines.length
+						}));
+						buffer.addLines(ev.lines, sourceMeta);
+						refreshVisibleLines();
+					} else if (ev.type === 'gap') {
+						updateSource(candidate.key, (src) => ({
+							...src,
+							droppedLines: src.droppedLines + ev.droppedLines
+						}));
+						buffer.addGap(ev.droppedLines, ev.reason, sourceMeta, loc);
+						refreshVisibleLines();
+					} else if (ev.type === 'end') {
+						updateSource(candidate.key, (src) => ({ ...src, subId: null, status: 'eof' }));
+						unsubscribeOne(candidate.key);
+					} else if (ev.type === 'error') {
+						const message = formatLogStreamError(ev.error, loc);
+						updateSource(candidate.key, (src) => ({
+							...src,
+							subId: null,
+							status: 'error',
+							errorMessage: message
+						}));
+						unsubscribeOne(candidate.key);
+					}
+				}
 			}
-		});
+		);
 
-		ownedSubIds.add(currentSubId);
-		updateSource(candidate.key, (src) => ({ ...src, subId: currentSubId }));
+		sourceHandles.set(candidate.key, handle);
+		const snap = handle.getSnapshot();
+		const activeSubId = handle.subId();
+		if (snap.rawError) {
+			const message = formatLogStreamError(snap.rawError);
+			updateSource(candidate.key, (src) => ({
+				...src,
+				subId: null,
+				status: 'error',
+				errorMessage: message
+			}));
+			unsubscribeOne(candidate.key);
+		} else if (snap.streamFinished) {
+			updateSource(candidate.key, (src) => ({ ...src, subId: null, status: 'eof' }));
+			unsubscribeOne(candidate.key);
+		} else {
+			updateSource(candidate.key, (src) => ({ ...src, subId: activeSubId }));
+		}
 	}
 
 	function removeSource(key: string) {
 		const target = activeSources.find((s) => s.key === key);
 		if (!target) return;
-		unsubscribeOne(target.subId);
+		unsubscribeOne(key);
 		activeSources = activeSources.filter((s) => s.key !== key);
 	}
 
@@ -339,12 +396,11 @@
 		);
 		if (isIncomplete) {
 			if (activeSources.length > 0) {
-				reconcileNotice =
-					'Список источников обновлён не полностью (ошибка доступа/сети или ограничение пагинации) — активные подписки сохранены.';
+				reconcileNotice = true;
 			}
 			return;
 		}
-		reconcileNotice = null;
+		reconcileNotice = false;
 
 		const availableByKey = new Map(
 			nextResult.candidates
@@ -359,13 +415,16 @@
 			if (!availableByKey.has(src.key)) {
 				// Pod UID disappeared or container is no longer running/terminated;
 				// do NOT attach a replacement Pod that reused the same name.
-				unsubscribeOne(src.subId);
+				unsubscribeOne(src.key);
 				return {
 					...src,
 					subId: null,
 					status: 'stale',
-					errorMessage:
-						'Источник больше не найден с прежним UID в цепочке Deployment (возможно, Pod пересоздан с новым UID).'
+					errorMessage: tr(
+						loc,
+						'Источник больше не найден с прежним UID в цепочке Deployment (возможно, Pod пересоздан с новым UID).',
+						'Source is no longer found with the previous UID in the Deployment chain (Pod may have been recreated).'
+					)
 				};
 			}
 			return src;
@@ -380,7 +439,7 @@
 		const controller = new AbortController();
 		sourceAbortController = controller;
 		loadingSources = true;
-		unexpectedSourceError = null;
+		unexpectedSourceError = false;
 		if (!preserveExisting) {
 			sourcesResult = null;
 		}
@@ -392,7 +451,8 @@
 			const next = await loadDeploymentLogSources(
 				targetCluster,
 				targetDeployment,
-				controller.signal
+				controller.signal,
+				loc
 			);
 			if (generation !== sourceRequestGen || controller.signal.aborted) return;
 			sourcesResult = next;
@@ -403,7 +463,7 @@
 			if (generation !== sourceRequestGen || controller.signal.aborted || err?.name === 'AbortError') {
 				return;
 			}
-			unexpectedSourceError = 'Не удалось загрузить источники логов Deployment.';
+			unexpectedSourceError = true;
 		} finally {
 			if (generation === sourceRequestGen) {
 				loadingSources = false;
@@ -418,15 +478,44 @@
 			lastIdentity = identity;
 			untrack(() => {
 				unsubscribeAllOwned();
-				buffer.clear();
-				pausedSnapshot = null;
-				isPaused = false;
-				filterQuery = '';
-				expandedIDs = new Set();
-				sourcePickerOpen = true;
-				nextColorCursor = 0;
-				refreshVisibleLines();
-				void refreshSources(false);
+				const depUid = deployment.metadata?.uid || '';
+				const restored = persistKey ? getPersistedDeploymentSession(persistKey) : null;
+				if (restored && restored.clusterId === clusterId && restored.deploymentUid === depUid) {
+					buffer.restore(restored.entries, {
+						isPaused: restored.isPaused,
+						filterQuery: restored.filterQuery,
+						showTimestamps: restored.showTimestamps
+					});
+					isPaused = restored.isPaused;
+					pausedSnapshot = restored.pausedSnapshot ? [...restored.pausedSnapshot] : null;
+					filterQuery = restored.filterQuery;
+					showTimestamps = restored.showTimestamps;
+					isWrap = restored.isWrap;
+					nextColorCursor = restored.nextColorCursor;
+					expandedIDs = new Set();
+					sourcePickerOpen = true;
+					const candidateByKey = new Map(restored.candidates.map((c) => [c.key, c]));
+					for (const prevSrc of restored.sources) {
+						const cand = candidateByKey.get(prevSrc.key);
+						if (prevSrc.status === 'eof' || prevSrc.status === 'error' || prevSrc.status === 'stale' || !cand) {
+							activeSources = [...activeSources, { ...prevSrc, subId: null }];
+						} else {
+							addSource(cand, { tailLines: 0, colorIndex: prevSrc.colorIndex });
+						}
+					}
+					refreshVisibleLines();
+					void refreshSources(true);
+				} else {
+					buffer.clear();
+					pausedSnapshot = null;
+					isPaused = false;
+					filterQuery = '';
+					expandedIDs = new Set();
+					sourcePickerOpen = true;
+					nextColorCursor = 0;
+					refreshVisibleLines();
+					void refreshSources(false);
+				}
 			});
 		}
 	});
@@ -492,26 +581,26 @@
 		}
 	}
 
-	function formatBytes(bytes: number): string {
-		if (bytes < 1024) return `${bytes} Б`;
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КиБ`;
-		return `${(bytes / (1024 * 1024)).toFixed(2)} МиБ`;
+	function formatBytes(bytes: number, locale: AppLocale): string {
+		if (bytes < 1024) return `${bytes} ${tr(locale, 'Б', 'B')}`;
+		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} ${tr(locale, 'КиБ', 'KiB')}`;
+		return `${(bytes / (1024 * 1024)).toFixed(2)} ${tr(locale, 'МиБ', 'MiB')}`;
 	}
 
-	function sourceStatusLabel(src: ActiveLogSourceState): string {
+	function sourceStatusLabel(src: ActiveLogSourceState, locale: AppLocale): string {
 		switch (src.status) {
 			case 'connecting':
-				return 'Подключение…';
+				return tr(locale, 'Подключение…', 'Connecting…');
 			case 'active':
-				return 'Активен';
+				return tr(locale, 'Активен', 'Active');
 			case 'reconnecting':
-				return 'Переподключение…';
+				return tr(locale, 'Переподключение…', 'Reconnecting…');
 			case 'eof':
 				return 'EOF';
 			case 'error':
-				return 'Ошибка';
+				return tr(locale, 'Ошибка', 'Error');
 			case 'stale':
-				return 'UID изменён';
+				return tr(locale, 'UID изменён', 'UID changed');
 		}
 	}
 
@@ -538,6 +627,21 @@
 	let limitReached = $derived(activeSources.length >= MAX_DEPLOYMENT_LOG_SOURCES);
 
 	onDestroy(() => {
+		if (persistKey && deployment.metadata?.uid) {
+			savePersistedDeploymentSession(persistKey, {
+				clusterId,
+				deploymentUid: deployment.metadata.uid,
+				entries: buffer.snapshot(),
+				isPaused,
+				pausedSnapshot: pausedSnapshot ? [...pausedSnapshot] : null,
+				filterQuery,
+				showTimestamps,
+				isWrap,
+				nextColorCursor,
+				sources: activeSources.map((s) => ({ ...s, subId: null })),
+				candidates: sourcesResult?.candidates || []
+			});
+		}
 		sourceRequestGen++;
 		if (sourceAbortController) {
 			sourceAbortController.abort();
@@ -553,7 +657,7 @@
 
 <div class="dep-logs-shell">
 	<!-- Source selection bar -->
-	<section class="dep-sources-panel" aria-label="Источники логов Deployment">
+	<section class="dep-sources-panel" aria-label={tr(loc, 'Источники логов Deployment', 'Deployment log sources')}>
 		<div class="dep-sources-bar">
 			<div class="dep-sources-summary">
 				<button
@@ -567,10 +671,10 @@
 					{:else}
 						<ChevronDown size={13} aria-hidden="true" />
 					{/if}
-					<span>Источники ({activeSources.length}/{MAX_DEPLOYMENT_LOG_SOURCES})</span>
+					<span>{tr(loc, 'Источники', 'Sources')} ({activeSources.length}/{MAX_DEPLOYMENT_LOG_SOURCES})</span>
 				</button>
-				<span class="dep-limit-note" title={`UI-лимит ${MAX_DEPLOYMENT_LOG_SOURCES} источников сохраняет запас под активные watch-подписки (лимит сессии WebSocket: ${SERVER_MAX_WS_SUBSCRIPTIONS}).`}>
-					Лимит: {MAX_DEPLOYMENT_LOG_SOURCES} из {SERVER_MAX_WS_SUBSCRIPTIONS} WS-подписок
+				<span class="dep-limit-note" title={tr(loc, `UI-лимит ${MAX_DEPLOYMENT_LOG_SOURCES} источников сохраняет запас под активные watch-подписки (лимит сессии WebSocket: ${SERVER_MAX_WS_SUBSCRIPTIONS}).`, `UI limit of ${MAX_DEPLOYMENT_LOG_SOURCES} sources keeps headroom for active watches (WebSocket session limit: ${SERVER_MAX_WS_SUBSCRIPTIONS}).`)}>
+					{tr(loc, `Лимит: ${MAX_DEPLOYMENT_LOG_SOURCES} из ${SERVER_MAX_WS_SUBSCRIPTIONS} WS-подписок`, `Limit: ${MAX_DEPLOYMENT_LOG_SOURCES} of ${SERVER_MAX_WS_SUBSCRIPTIONS} WS subscriptions`)}
 				</span>
 			</div>
 
@@ -580,16 +684,16 @@
 					class="hdr-btn hdr-btn-quiet"
 					disabled={loadingSources}
 					onclick={() => refreshSources(true)}
-					title="Обновить список Pod и контейнеров из цепочки владельцев"
+					title={tr(loc, 'Обновить список Pod и контейнеров из цепочки владельцев', 'Refresh Pods and containers from ownership chain')}
 				>
 					<RefreshCw size={12} class={loadingSources ? 'spinning' : ''} aria-hidden="true" />
-					<span>Обновить список</span>
+					<span>{tr(loc, 'Обновить список', 'Refresh list')}</span>
 				</button>
 			</div>
 		</div>
 
 		{#if activeSources.length > 0}
-			<div class="dep-active-chips" aria-label="Выбранные потоки">
+			<div class="dep-active-chips" aria-label={tr(loc, 'Выбранные потоки', 'Selected streams')}>
 				{#each activeSources as src (src.key)}
 					<div
 						class={`dep-source-chip dep-src-color-${src.colorIndex}`}
@@ -600,17 +704,17 @@
 						<span class="dep-source-label" title={`${src.podName} (${src.podUid}) / ${src.container}`}>
 							{src.podName} / {src.init ? 'init/' : ''}{src.container}
 						</span>
-						<span class="dep-source-state">{sourceStatusLabel(src)}</span>
+						<span class="dep-source-state">{sourceStatusLabel(src, loc)}</span>
 						{#if src.droppedLines > 0}
-							<span class="dep-source-gap tabular-num" title="Пропуски upstream">
+							<span class="dep-source-gap tabular-num" title={tr(loc, 'Пропуски upstream', 'Upstream gaps')}>
 								−{src.droppedLines}
 							</span>
 						{/if}
 						<button
 							type="button"
 							class="dep-source-remove"
-							aria-label={`Отключить источник ${src.podName}/${src.container}`}
-							title={`Отключить ${src.podName}/${src.container}`}
+							aria-label={tr(loc, `Отключить источник ${src.podName}/${src.container}`, `Disconnect source ${src.podName}/${src.container}`)}
+							title={tr(loc, `Отключить ${src.podName}/${src.container}`, `Disconnect ${src.podName}/${src.container}`)}
 							onclick={() => removeSource(src.key)}
 						>
 							<X size={12} aria-hidden="true" />
@@ -624,17 +728,17 @@
 			<div class="dep-candidates-body">
 				{#if loadingSources && !sourcesResult}
 					<div class="dep-sources-msg" role="status">
-						Загрузка связанных ReplicaSets и Pods...
+						{tr(loc, 'Загрузка связанных ReplicaSets и Pods...', 'Loading related ReplicaSets and Pods...')}
 					</div>
 				{:else if unexpectedSourceError}
 					<div class="alert alert-danger dep-sources-alert" role="alert">
-						<span>{unexpectedSourceError}</span>
-						<button type="button" class="hdr-btn" onclick={() => refreshSources(false)}>Повторить</button>
+						<span>{tr(loc, 'Не удалось загрузить источники логов Deployment.', 'Failed to load Deployment log sources.')}</span>
+						<button type="button" class="hdr-btn" onclick={() => refreshSources(false)}>{tr(loc, 'Повторить', 'Retry')}</button>
 					</div>
 				{:else if sourcesResult?.replicaSetsError}
 					<div class="alert alert-danger dep-sources-alert" role="alert">
 						<span>{sourcesResult.replicaSetsError.message}</span>
-						<button type="button" class="hdr-btn" onclick={() => refreshSources(false)}>Повторить</button>
+						<button type="button" class="hdr-btn" onclick={() => refreshSources(false)}>{tr(loc, 'Повторить', 'Retry')}</button>
 					</div>
 				{:else if sourcesResult}
 					{#if sourcesResult.replicaSetsTruncated || sourcesResult.podsTruncated}
@@ -647,24 +751,32 @@
 					{#if sourcesResult.podsError}
 						<div class="alert alert-warning dep-sources-alert" role="status">
 							<span>{sourcesResult.podsError.message}</span>
-							<button type="button" class="hdr-btn" onclick={() => refreshSources(true)}>Повторить</button>
+							<button type="button" class="hdr-btn" onclick={() => refreshSources(true)}>{tr(loc, 'Повторить', 'Retry')}</button>
 						</div>
 					{:else if sourcesResult.candidates.length === 0}
 						<div class="dep-sources-msg">
-							В namespace <span class="dep-mono">{sourcesResult.namespace || '—'}</span> нет Pod с контейнерами, принадлежащих этому Deployment.
+							{#if loc === 'en'}
+								No Pods with containers belonging to this Deployment in namespace <span class="dep-mono">{sourcesResult.namespace || '—'}</span>.
+							{:else}
+								В namespace <span class="dep-mono">{sourcesResult.namespace || '—'}</span> нет Pod с контейнерами, принадлежащих этому Deployment.
+							{/if}
 						</div>
 					{:else}
 						{#if limitReached}
 							<div class="dep-limit-banner" role="status">
-								Выбрано максимум {MAX_DEPLOYMENT_LOG_SOURCES} источников. Чтобы подключить другой контейнер, отключите один из активных потоков.
+								{tr(
+									loc,
+									`Выбрано максимум ${MAX_DEPLOYMENT_LOG_SOURCES} источников. Чтобы подключить другой контейнер, отключите один из активных потоков.`,
+									`Maximum ${MAX_DEPLOYMENT_LOG_SOURCES} sources selected. Disconnect one of the active streams to attach another container.`
+								)}
 							</div>
 						{/if}
-						<ul class="dep-candidate-list" aria-label="Доступные контейнеры Pod">
+						<ul class="dep-candidate-list" aria-label={tr(loc, 'Доступные контейнеры Pod', 'Available Pod containers')}>
 							{#each sourcesResult.candidates as candidate (candidate.key)}
 								{@const isSelected = activeSources.some((s) => s.key === candidate.key)}
 								{@const disabled = !candidate.canStream || (!isSelected && limitReached)}
 								<li class="dep-candidate-row" class:dep-candidate-selected={isSelected}>
-									<label class="dep-candidate-toggle" title={candidate.unavailableReason || (disabled ? `Достигнут лимит ${MAX_DEPLOYMENT_LOG_SOURCES} источников` : '')}>
+									<label class="dep-candidate-toggle" title={candidate.unavailableReason || (disabled ? tr(loc, `Достигнут лимит ${MAX_DEPLOYMENT_LOG_SOURCES} источников`, `Limit of ${MAX_DEPLOYMENT_LOG_SOURCES} sources reached`) : '')}>
 										<input
 											type="checkbox"
 											checked={isSelected}
@@ -689,16 +801,16 @@
 										</span>
 										{#if candidate.unavailableReason}
 											<span class="dep-candidate-unavail" title={candidate.unavailableReason}>
-												текущий поток недоступен
+												{tr(loc, 'текущий поток недоступен', 'current stream unavailable')}
 											</span>
 										{/if}
 										{#if candidate.previousLogPath}
 											<a
 												class="detail-sub-link dep-candidate-link"
 												href={candidate.previousLogPath}
-												title={candidate.previousLogReason || 'Открыть предыдущие логи контейнера'}
+												title={candidate.previousLogReason || tr(loc, 'Открыть предыдущие логи контейнера', 'Open previous container logs')}
 											>
-												Предыдущие логи
+												{tr(loc, 'Предыдущие логи', 'Previous logs')}
 											</a>
 										{/if}
 										{#if candidate.eventsPath}
@@ -722,8 +834,8 @@
 			<Search size={14} style="color:var(--text-muted); margin-right:6px; flex-shrink:0;" />
 			<input
 				type="search"
-				placeholder="Фильтр по тексту, Pod или контейнеру..."
-				aria-label="Поиск по объединённым логам"
+				placeholder={tr(loc, 'Фильтр по тексту, Pod или контейнеру...', 'Filter by text, Pod or container...')}
+				aria-label={tr(loc, 'Поиск по объединённым логам', 'Search combined logs')}
 				value={filterQuery}
 				oninput={handleSearchInput}
 			/>
@@ -731,8 +843,8 @@
 				<button
 					type="button"
 					class="btn-ghost"
-					aria-label="Очистить фильтр"
-					title="Очистить фильтр"
+					aria-label={tr(loc, 'Очистить фильтр', 'Clear filter')}
+					title={tr(loc, 'Очистить фильтр', 'Clear filter')}
 					onclick={() => {
 						filterQuery = '';
 						refreshVisibleLines();
@@ -749,8 +861,8 @@
 			class:active={isPaused}
 			aria-pressed={isPaused}
 			onclick={togglePause}
-			title={isPaused ? 'Возобновить отображение' : 'Приостановить отображение'}
-			aria-label={isPaused ? 'Возобновить отображение' : 'Приостановить отображение'}
+			title={isPaused ? tr(loc, 'Возобновить отображение', 'Resume stream') : tr(loc, 'Приостановить отображение', 'Pause stream')}
+			aria-label={isPaused ? tr(loc, 'Возобновить отображение', 'Resume stream') : tr(loc, 'Приостановить отображение', 'Pause stream')}
 		>
 			{#if isPaused}
 				<Play size={13} />
@@ -760,7 +872,7 @@
 		</button>
 
 		{#if isPaused}
-			<span class="pause-pill">PAUSED</span>
+			<span class="pause-pill">{tr(loc, 'ПАУЗА', 'PAUSED')}</span>
 		{/if}
 
 		<div class="log-settings-control" bind:this={settingsControlElem}>
@@ -770,8 +882,8 @@
 				class="tool-icon-btn"
 				class:active={settingsOpen}
 				onclick={() => (settingsOpen = !settingsOpen)}
-				title="Настройки отображения логов"
-				aria-label="Настройки отображения логов"
+				title={tr(loc, 'Настройки отображения логов', 'Log display settings')}
+				aria-label={tr(loc, 'Настройки отображения логов', 'Log display settings')}
 				aria-haspopup="true"
 				aria-expanded={settingsOpen}
 			>
@@ -782,7 +894,7 @@
 				<div class="settings-popover open">
 					<label class="pop-item">
 						<input type="checkbox" bind:checked={isWrap} />
-						<span>Перенос строк (Wrap)</span>
+						<span>{tr(loc, 'Перенос строк (Wrap)', 'Wrap lines')}</span>
 					</label>
 					<label class="pop-item">
 						<input
@@ -790,21 +902,21 @@
 							bind:checked={showTimestamps}
 							onchange={refreshVisibleLines}
 						/>
-						<span>Время (Timestamp)</span>
+						<span>{tr(loc, 'Время (Timestamp)', 'Timestamps')}</span>
 					</label>
 					<div class="pop-divider"></div>
 					<button type="button" class="pop-action-btn" onclick={handleClear}>
-						Очистить буфер
+						{tr(loc, 'Очистить буфер', 'Clear buffer')}
 					</button>
 				</div>
 			{/if}
 		</div>
 
-		<span class="log-meta-tag" title="Локальный кольцевой буфер ограничен 2000 строками и 2 МиБ">
-			{lineCount} строк · {formatBytes(totalBytes)}
+		<span class="log-meta-tag" title={tr(loc, 'Локальный кольцевой буфер ограничен 2000 строками и 2 МиБ', 'Local ring buffer is limited to 2000 lines and 2 MiB')}>
+			{lineCount} {pluralizeLocale(loc, lineCount, ['строка', 'строки', 'строк'], ['line', 'lines'])} · {formatBytes(totalBytes, loc)}
 		</span>
-		<span class="log-meta-tag dep-order-note" title="Строки разных источников добавляются в порядке получения по WebSocket; время берётся из RFC3339-метки Kubernetes, если она присутствует.">
-			Порядок получения
+		<span class="log-meta-tag dep-order-note" title={tr(loc, 'Строки разных источников добавляются в порядке получения по WebSocket; время берётся из RFC3339-метки Kubernetes, если она присутствует.', 'Lines from different sources are appended in WebSocket arrival order; timestamp is taken from the Kubernetes RFC3339 prefix if present.')}>
+			{tr(loc, 'Порядок получения', 'Arrival order')}
 		</span>
 		<span
 			class="log-meta-tag log-status-tag"
@@ -812,15 +924,15 @@
 			class:status-warn={wsReconnecting || isPaused || (failingSources.length > 0 && activeStreamingCount > 0)}
 		>
 			{#if wsReconnecting}
-				Переподключение WS…
+				{tr(loc, 'Переподключение WS…', 'Reconnecting WS…')}
 			{:else if isPaused}
-				Пауза ({activeStreamingCount} поток.)
+				{tr(loc, `Пауза (${activeStreamingCount} поток.)`, `Paused (${activeStreamingCount} streams)`)}
 			{:else if activeStreamingCount > 0}
-				Активно потоков: {activeStreamingCount}
+				{tr(loc, `Активно потоков: ${activeStreamingCount}`, `Active streams: ${activeStreamingCount}`)}
 			{:else if activeSources.length > 0}
-				Потоки остановлены
+				{tr(loc, 'Потоки остановлены', 'Streams stopped')}
 			{:else}
-				Выберите источники
+				{tr(loc, 'Выберите источники', 'Select sources')}
 			{/if}
 		</span>
 	</div>
@@ -828,17 +940,29 @@
 	<!-- Notices for reconnect, partial failure, local eviction, upstream gaps -->
 	{#if wsReconnecting}
 		<div class="log-inline-notice log-inline-notice-warn" role="status">
-			Соединение WebSocket потеряно — выполняется переподключение (возобновление с tailLines=0 и проверкой UID Pod).
+			{tr(
+				loc,
+				'Соединение WebSocket потеряно — выполняется переподключение (возобновление с tailLines=0 и проверкой UID Pod).',
+				'WebSocket connection lost — reconnecting (resuming with tailLines=0 and Pod UID verification).'
+			)}
 		</div>
 	{:else if reconnectedSourcesCount > 0}
 		<div class="log-inline-notice log-inline-notice-warn" role="status">
-			Соединение WebSocket восстанавливалось (tailLines=0): за время разрыва возможен пропуск строк по {reconnectedSourcesCount} источникам.
+			{tr(
+				loc,
+				`Соединение WebSocket восстанавливалось (tailLines=0): за время разрыва возможен пропуск строк по ${reconnectedSourcesCount} источникам.`,
+				`WebSocket reconnected (tailLines=0): lines may have been missed across ${reconnectedSourcesCount} sources.`
+			)}
 		</div>
 	{/if}
 
 	{#if reconcileNotice}
 		<div class="log-inline-notice log-inline-notice-warn" role="status">
-			{reconcileNotice}
+			{tr(
+				loc,
+				'Список источников обновлён не полностью (ошибка доступа/сети или ограничение пагинации) — активные подписки сохранены.',
+				'Sources list was partially updated (access/network error or pagination limit) — active subscriptions preserved.'
+			)}
 		</div>
 	{/if}
 
@@ -848,14 +972,14 @@
 				<div style="display:flex; align-items:center; gap:8px;">
 					<AlertTriangle size={14} style="flex-shrink:0;" />
 					<span>
-						<strong>{failed.podName} / {failed.container}</strong>: {failed.errorMessage || 'Ошибка потока'}
+						<strong>{failed.podName} / {failed.container}</strong>: {failed.errorMessage || tr(loc, 'Ошибка потока', 'Stream error')}
 						{#if activeStreamingCount > 0}
-							· остальные источники продолжают работу.
+							{' '}· {tr(loc, 'остальные источники продолжают работу.', 'remaining sources keep streaming.')}
 						{/if}
 					</span>
 				</div>
 				<button type="button" class="hdr-btn" onclick={() => removeSource(failed.key)}>
-					Убрать источник
+					{tr(loc, 'Убрать источник', 'Remove source')}
 				</button>
 			</div>
 		</div>
@@ -864,13 +988,13 @@
 	{#if evictedCount > 0 || totalUpstreamDropped > 0}
 		<div class="log-inline-notice log-inline-notice-info" role="status">
 			{#if evictedCount > 0}
-				<span>Локальное вытеснение: удалено {evictedCount} старых строк (буфер 2000 строк / 2 МиБ).</span>
+				<span>{tr(loc, `Локальное вытеснение: удалено ${evictedCount} старых строк (буфер 2000 строк / 2 МиБ).`, `Local eviction: removed ${evictedCount} older lines (2000 lines / 2 MiB buffer).`)}</span>
 			{/if}
 			{#if evictedCount > 0 && totalUpstreamDropped > 0}
 				<span> · </span>
 			{/if}
 			{#if totalUpstreamDropped > 0}
-				<span>Upstream-пропуски: {totalUpstreamDropped} строк.</span>
+				<span>{tr(loc, `Upstream-пропуски: ${totalUpstreamDropped} строк.`, `Upstream gaps: ${totalUpstreamDropped} lines.`)}</span>
 			{/if}
 		</div>
 	{/if}
@@ -879,22 +1003,26 @@
 	{#if visibleLines.length === 0}
 		<div class="log-panel-state" role="status">
 			{#if activeSources.length === 0}
-				Выберите от 1 до {MAX_DEPLOYMENT_LOG_SOURCES} доступных источников Pod + контейнер выше, чтобы запустить объединённый live-поток.
+				{tr(
+					loc,
+					`Выберите от 1 до ${MAX_DEPLOYMENT_LOG_SOURCES} доступных источников Pod + контейнер выше, чтобы запустить объединённый live-поток.`,
+					`Select 1 to ${MAX_DEPLOYMENT_LOG_SOURCES} available Pod + container sources above to start a combined live stream.`
+				)}
 			{:else if filterQuery}
-				Нет строк, соответствующих фильтру «{filterQuery}».
+				{tr(loc, `Нет строк, соответствующих фильтру «${filterQuery}».`, `No lines match filter "${filterQuery}".`)}
 			{:else if failingSources.length > 0 && activeStreamingCount === 0}
-				Выбранные потоки завершились с ошибкой.
+				{tr(loc, 'Выбранные потоки завершились с ошибкой.', 'Selected streams ended with an error.')}
 			{:else}
-				Ожидание строк от выбранных источников…
+				{tr(loc, 'Ожидание строк от выбранных источников…', 'Waiting for lines from selected sources…')}
 			{/if}
 		</div>
 	{:else}
 		<div class="logs-header-cols">
 			{#if showTimestamps}
-				<div class="col-time-head">Время</div>
+				<div class="col-time-head">{tr(loc, 'Время', 'Time')}</div>
 			{/if}
-			<div class="col-dep-src-head">Pod / Контейнер</div>
-			<div class="col-msg-head">Сообщение</div>
+			<div class="col-dep-src-head">{tr(loc, 'Pod / Контейнер', 'Pod / Container')}</div>
+			<div class="col-msg-head">{tr(loc, 'Сообщение', 'Message')}</div>
 		</div>
 
 		<div
@@ -925,7 +1053,7 @@
 						{/if}
 						<span
 							class={`col-dep-src dep-src-color-${srcColorIdx}`}
-							title={entry.source ? `${entry.source.podName} (${entry.source.podUid}) / ${entry.source.container}` : 'Буфер'}
+							title={entry.source ? `${entry.source.podName} (${entry.source.podUid}) / ${entry.source.container}` : tr(loc, 'Буфер', 'Buffer')}
 						>
 							{#if entry.source}
 								<span class="col-dep-pod">{entry.source.podName}</span>
@@ -955,7 +1083,7 @@
 					{#if isExpanded}
 						<div class="log-inline-details">
 							<div class="log-detail-line">
-								<span class="log-detail-key">Timestamp:</span>
+								<span class="log-detail-key">{tr(loc, 'Время', 'Time')}:</span>
 								<span class="log-detail-val">{entry.timestamp || '—'}</span>
 							</div>
 							{#if entry.source}
@@ -964,13 +1092,13 @@
 									<span class="log-detail-val">{entry.source.podName} (UID: {entry.source.podUid})</span>
 								</div>
 								<div class="log-detail-line">
-									<span class="log-detail-key">Container:</span>
+									<span class="log-detail-key">{tr(loc, 'Контейнер', 'Container')}:</span>
 									<span class="log-detail-val">{entry.source.container}</span>
 								</div>
 							{/if}
 							<div class="log-detail-line">
-								<span class="log-detail-key">Line length:</span>
-								<span class="log-detail-val">{entry.raw.length} символов</span>
+								<span class="log-detail-key">{tr(loc, 'Длина строки', 'Line length')}:</span>
+								<span class="log-detail-val">{entry.raw.length} {pluralizeLocale(loc, entry.raw.length, ['символ', 'символа', 'символов'], ['char', 'chars'])}</span>
 							</div>
 						</div>
 					{/if}

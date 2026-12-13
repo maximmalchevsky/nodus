@@ -2,11 +2,22 @@
 	import { onMount } from 'svelte';
 	import type { RawResource } from '../../api/types';
 	import { ApiClientError } from '../../api/client';
-	import { getMetrics, telemetryMessage, type MetricsSample, type MetricValue } from '../../api/telemetry';
+	import { localeStore, tr, type AppLocale } from '../../i18n';
+	import {
+		formatCpu,
+		formatMemory,
+		formatPercent,
+		getMetrics,
+		telemetryMessage,
+		type MetricsSample,
+		type MetricValue
+	} from '../../api/telemetry';
 
 	let { clusterId, kind, resource }: { clusterId: string; kind: 'pods' | 'nodes'; resource: RawResource } = $props();
+	let loc = $derived($localeStore);
 	let sample = $state<MetricsSample | null>(null);
-	let error = $state('');
+	let rawError = $state<unknown>(null);
+	let error = $derived(rawError ? telemetryMessage(rawError, loc) : '');
 	let isMissingSample = $state(false);
 	let loading = $state(false);
 	let now = $state(Date.now());
@@ -14,48 +25,14 @@
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let stale = $derived(Boolean(sample && (error || now - Date.parse(sample.timestamp) > 120000)));
 
-	function trimDecimal(n: number, maxDecimals: number): string {
-		return String(Number(n.toFixed(maxDecimals)));
-	}
-
-	function formatCpu(v: MetricValue | undefined): string {
-		if (v === undefined) return '—';
-		if (v.value === 0) return '0m';
-		if (v.value < 1) {
-			const m = v.value * 1000;
-			if (m < 0.1) return '<1m';
-			if (m < 1) return `${trimDecimal(m, 1)}m`;
-			return `${Math.round(m)}m`;
-		}
-		return `${trimDecimal(v.value, 2)} CPU`;
-	}
-
-	function formatMemory(v: MetricValue | undefined): string {
-		if (v === undefined) return '—';
-		if (v.value === 0) return '0 MiB';
-		if (v.value < 1024) {
-			if (v.value < 0.1) return '<1 MiB';
-			if (v.value < 1) return `${trimDecimal(v.value, 1)} MiB`;
-			return `${Math.round(v.value)} MiB`;
-		}
-		if (v.value < 1024 * 1024) {
-			return `${trimDecimal(v.value / 1024, 2)} GiB`;
-		}
-		return `${trimDecimal(v.value / (1024 * 1024), 2)} TiB`;
-	}
-
-	function formatPercent(percent: number): string {
-		return `${trimDecimal(percent, 1)}%`;
-	}
-
-	function formatShortTime(ts: string): string {
+	function formatShortTime(ts: string, locale: AppLocale): string {
 		const d = new Date(ts);
-		return Number.isNaN(d.getTime()) ? ts : d.toLocaleTimeString('ru-RU');
+		return Number.isNaN(d.getTime()) ? ts : d.toLocaleTimeString(locale === 'en' ? 'en-US' : 'ru-RU');
 	}
 
-	function formatTooltipMeta(ts: string, windowStr: string): string {
+	function formatTooltipMeta(ts: string, windowStr: string, locale: AppLocale): string {
 		const d = new Date(ts);
-		const full = Number.isNaN(d.getTime()) ? ts : d.toLocaleString('ru-RU');
+		const full = Number.isNaN(d.getTime()) ? ts : d.toLocaleString(locale === 'en' ? 'en-US' : 'ru-RU');
 		const roundedWindow = /^\d+\.\d+s$/.test(windowStr)
 			? `${Math.round(parseFloat(windowStr))}s`
 			: windowStr;
@@ -79,13 +56,13 @@
 			);
 			if (!request.signal.aborted) {
 				sample = next;
-				error = '';
+				rawError = null;
 				isMissingSample = false;
 				now = Date.now();
 			}
 		} catch (e) {
 			if (!request.signal.aborted) {
-				error = telemetryMessage(e);
+				rawError = e;
 				isMissingSample = e instanceof ApiClientError && e.code === 'METRICS_SAMPLE_MISSING';
 			}
 		} finally {
@@ -124,33 +101,33 @@
 	});
 </script>
 
-<section aria-label="Текущие метрики" class="metrics-section" class:metrics-compact={!sample}>
+<section aria-label={tr(loc, 'Текущие метрики', 'Current metrics')} class="metrics-section" class:metrics-compact={!sample}>
 	{#if !sample}
 		<div class="metrics-compact-row">
 			<div class="metrics-compact-info">
-				<h2 class="metrics-heading">CPU и память</h2>
+				<h2 class="metrics-heading">{tr(loc, 'CPU и память', 'CPU & Memory')}</h2>
 				<span class="metrics-sep" aria-hidden="true">·</span>
 				{#if loading}
-					<span role="status" class="metrics-status">Загрузка метрик…</span>
+					<span role="status" class="metrics-status">{tr(loc, 'Загрузка метрик…', 'Loading metrics…')}</span>
 				{:else if error}
 					<span role="status" class="metrics-status" class:metrics-error={!isMissingSample}>{error}</span>
 				{:else}
-					<span role="status" class="metrics-status">Замер метрик пока не получен.</span>
+					<span role="status" class="metrics-status">{tr(loc, 'Замер метрик пока не получен.', 'No metrics sample yet.')}</span>
 				{/if}
 			</div>
-			<button type="button" class="metrics-refresh" onclick={refresh} disabled={loading}>Обновить</button>
+			<button type="button" class="metrics-refresh" onclick={refresh} disabled={loading}>{tr(loc, 'Обновить', 'Refresh')}</button>
 		</div>
 	{:else}
 		<header class="metrics-header">
 			<div class="metrics-header-info">
-				<h2 class="metrics-heading">CPU и память</h2>
+				<h2 class="metrics-heading">{tr(loc, 'CPU и память', 'CPU & Memory')}</h2>
 				<span class="metrics-sep" aria-hidden="true">·</span>
-				<span class="metrics-time tabular-num" title={formatTooltipMeta(sample.timestamp, sample.window)}>
-					{formatShortTime(sample.timestamp)}
+				<span class="metrics-time tabular-num" title={formatTooltipMeta(sample.timestamp, sample.window, loc)}>
+					{formatShortTime(sample.timestamp, loc)}
 				</span>
-				{#if stale}<span class="metrics-stale">· предыдущие данные</span>{/if}
+				{#if stale}<span class="metrics-stale">{tr(loc, '· предыдущие данные', '· stale data')}</span>{/if}
 			</div>
-			<button type="button" class="metrics-refresh" onclick={refresh} disabled={loading}>Обновить</button>
+			<button type="button" class="metrics-refresh" onclick={refresh} disabled={loading}>{tr(loc, 'Обновить', 'Refresh')}</button>
 		</header>
 		<div class="metrics-body">
 			{#if error}
@@ -169,14 +146,14 @@
 				<table class="res-table">
 					<thead>
 						<tr>
-							<th>{kind === 'pods' ? 'Контейнер' : 'Ресурс'}</th>
-							<th title={kind === 'nodes' ? 'CPU (1000m = 1 CPU) · % от allocatable' : 'CPU (1000m = 1 CPU) · % от limit контейнера'}>CPU</th>
-							<th title={kind === 'nodes' ? 'Memory working set · % от allocatable' : 'Memory working set · % от limit контейнера'}>Память</th>
+							<th>{kind === 'pods' ? tr(loc, 'Контейнер', 'Container') : tr(loc, 'Ресурс', 'Resource')}</th>
+							<th title={kind === 'nodes' ? tr(loc, 'CPU (1000m = 1 CPU) · % от allocatable', 'CPU (1000m = 1 CPU) · % of allocatable') : tr(loc, 'CPU (1000m = 1 CPU) · % от limit контейнера', 'CPU (1000m = 1 CPU) · % of container limit')}>CPU</th>
+							<th title={kind === 'nodes' ? tr(loc, 'Memory working set · % от allocatable', 'Memory working set · % of allocatable') : tr(loc, 'Memory working set · % от limit контейнера', 'Memory working set · % of container limit')}>{tr(loc, 'Память', 'Memory')}</th>
 						</tr>
 					</thead>
 					<tbody>
 						<tr>
-							<td>{kind === 'nodes' ? 'Node' : 'Pod, сумма'}{sample.partial ? ' · неполный замер' : ''}</td>
+							<td>{kind === 'nodes' ? 'Node' : tr(loc, 'Pod, сумма', 'Pod total')}{sample.partial ? tr(loc, ' · неполный замер', ' · partial sample') : ''}</td>
 							{@render metricCell(sample.usage.cpu, formatCpu)}
 							{@render metricCell(sample.usage.memory, formatMemory)}
 						</tr>

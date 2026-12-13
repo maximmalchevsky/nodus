@@ -8,8 +8,9 @@
 	import PodLogsPanel from './PodLogsPanel.svelte';
 	import DeploymentLogsTab from './DeploymentLogsTab.svelte';
 	import DeploymentRolloutTab from './DeploymentRolloutTab.svelte';
+	import { localeStore, t } from '../../i18n';
 	import { formatAge } from '../../resources/schemaRegistry';
-	import { ArrowLeft } from '@lucide/svelte';
+	import { ArrowLeft, Maximize2, Minimize2, PanelBottomOpen, Pin, PinOff, Star, X } from '@lucide/svelte';
 
 	type InspectorTab = 'overview' | 'events' | 'yaml' | 'rollout' | 'logs';
 
@@ -20,10 +21,19 @@
 		activeTab?: InspectorTab;
 		currentContainer?: string;
 		logMode?: 'current' | 'previous';
+		isSidePane?: boolean;
+		isFullscreen?: boolean;
+		isFavorite?: boolean;
+		isTabPinned?: boolean;
 		onTabChange?: (tab: InspectorTab) => void;
 		onContainerChange?: (container: string) => void;
 		onLogModeChange?: (mode: 'current' | 'previous') => void;
 		onOpenLogs?: (container: string, mode?: 'current' | 'previous') => void;
+		onToggleFullscreen?: () => void;
+		onToggleFavorite?: () => void;
+		onToggleTabPin?: () => void;
+		onOpenBottomLogs?: () => void;
+		onOpenBottomEvents?: () => void;
 		onClose?: () => void;
 		onRefreshNeeded?: () => void;
 		actions?: Snippet;
@@ -36,10 +46,19 @@
 		activeTab = 'overview',
 		currentContainer,
 		logMode,
+		isSidePane = false,
+		isFullscreen = false,
+		isFavorite = false,
+		isTabPinned = false,
 		onTabChange,
 		onContainerChange,
 		onLogModeChange,
 		onOpenLogs,
+		onToggleFullscreen,
+		onToggleFavorite,
+		onToggleTabPin,
+		onOpenBottomLogs,
+		onOpenBottomEvents,
 		onClose,
 		onRefreshNeeded,
 		actions
@@ -52,6 +71,7 @@
 				? ['overview', 'events', 'yaml', 'rollout', 'logs']
 				: ['overview', 'events', 'yaml']
 	);
+	let loc = $derived($localeStore);
 
 	let effectiveTab = $derived<InspectorTab>(
 		tabList.includes(activeTab) ? activeTab : 'overview'
@@ -133,9 +153,19 @@
 	<!-- Full-width detail navigation header -->
 	<div class="detail-nav-header">
 		<div class="detail-breadcrumb-bar">
-			<button class="btn-back" onclick={onClose} title="Вернуться к списку">
-				<ArrowLeft size={13} />
-				<span>К списку</span>
+			<button
+				type="button"
+				class="btn-back"
+				onclick={onClose}
+				title={isSidePane && !isFullscreen ? t(loc, 'closePanelEsc') : t(loc, 'backToListEsc')}
+			>
+				{#if isSidePane && !isFullscreen}
+					<X size={13} aria-hidden="true" />
+					<span>{t(loc, 'close')}</span>
+				{:else}
+					<ArrowLeft size={13} aria-hidden="true" />
+					<span>{t(loc, 'backToList')}</span>
+				{/if}
 			</button>
 			<span class="breadcrumb-sep">/</span>
 			<span class="breadcrumb-kind">{resource.kind || kind}</span>
@@ -143,6 +173,83 @@
 			<h1 class="breadcrumb-title" title={resource.metadata.name}>
 				{resource.metadata.name}
 			</h1>
+			{#if onOpenBottomLogs || onOpenBottomEvents || onToggleTabPin || onToggleFavorite || onToggleFullscreen}
+				<div class="detail-nav-actions">
+					{#if (kind === 'pods' || kind === 'deployments') && onOpenBottomLogs}
+						<button
+							type="button"
+							class="hdr-btn hdr-btn-quiet"
+							onclick={onOpenBottomLogs}
+							title={t(loc, 'openLogsBottom')}
+							aria-label={t(loc, 'openLogsBottom')}
+						>
+							<PanelBottomOpen size={13} aria-hidden="true" />
+							<span>{t(loc, 'logs')}</span>
+						</button>
+					{/if}
+					{#if effectiveTab === 'events' && onOpenBottomEvents}
+						<button
+							type="button"
+							class="hdr-btn hdr-btn-quiet"
+							onclick={onOpenBottomEvents}
+							title={t(loc, 'openEventsBottom')}
+							aria-label={t(loc, 'openEventsBottom')}
+						>
+							<PanelBottomOpen size={13} aria-hidden="true" />
+							<span>{t(loc, 'eventsDown')}</span>
+						</button>
+					{/if}
+					{#if onToggleTabPin}
+						<button
+							type="button"
+							class="hdr-btn hdr-btn-quiet"
+							aria-pressed={isTabPinned}
+							aria-label={isTabPinned ? t(loc, 'unpinTab') : t(loc, 'pinTab')}
+							title={isTabPinned ? t(loc, 'unpinTab') : t(loc, 'pinTab')}
+							onclick={onToggleTabPin}
+						>
+							{#if isTabPinned}
+								<PinOff size={13} aria-hidden="true" />
+							{:else}
+								<Pin size={13} aria-hidden="true" />
+							{/if}
+						</button>
+					{/if}
+					{#if onToggleFavorite}
+						<button
+							type="button"
+							class="hdr-btn hdr-btn-quiet"
+							aria-pressed={isFavorite}
+							aria-label={isFavorite ? t(loc, 'removeFromFavorites') : t(loc, 'addToFavorites')}
+							title={isFavorite ? t(loc, 'removeFromFavorites') : t(loc, 'addToFavorites')}
+							onclick={onToggleFavorite}
+						>
+							<Star
+								size={13}
+								fill={isFavorite ? 'currentColor' : 'none'}
+								style={isFavorite ? 'color: var(--status-warn);' : ''}
+								aria-hidden="true"
+							/>
+						</button>
+					{/if}
+					{#if onToggleFullscreen}
+						<button
+							type="button"
+							class="hdr-btn hdr-btn-quiet"
+							aria-pressed={isFullscreen}
+							aria-label={isFullscreen ? t(loc, 'restoreSidePane') : t(loc, 'expandFullscreen')}
+							title={isFullscreen ? t(loc, 'restoreSidePane') : t(loc, 'expandFullscreen')}
+							onclick={onToggleFullscreen}
+						>
+							{#if isFullscreen}
+								<Minimize2 size={13} aria-hidden="true" />
+							{:else}
+								<Maximize2 size={13} aria-hidden="true" />
+							{/if}
+						</button>
+					{/if}
+				</div>
+			{/if}
 		</div>
 
 		<div class="detail-sub-meta">
@@ -159,7 +266,7 @@
 				</div>
 			{/if}
 			<div class="detail-sub-item">
-				<span style="color: var(--text-dim);">age:</span>
+				<span style="color: var(--text-dim);">{t(loc, 'age')}:</span>
 				<span class="tabular-num">{formatAge(resource.metadata.creationTimestamp)}</span>
 			</div>
 		</div>
@@ -169,7 +276,7 @@
 		{/if}
 
 		<!-- Detail Tabs Row -->
-		<div class="detail-tabs-row" role="tablist" aria-label="Вкладки ресурса">
+		<div class="detail-tabs-row" role="tablist" aria-label={loc === 'en' ? 'Resource tabs' : 'Вкладки ресурса'}>
 			<button
 				id="tab-overview"
 				class="tab-item"
@@ -181,7 +288,7 @@
 				onclick={() => handleTabClick('overview')}
 				onkeydown={(e) => handleTabKeydown(e, 'overview')}
 			>
-				Обзор
+				{t(loc, 'tabOverview')}
 			</button>
 			<button
 				id="tab-events"
@@ -194,7 +301,7 @@
 				onclick={() => handleTabClick('events')}
 				onkeydown={(e) => handleTabKeydown(e, 'events')}
 			>
-				Events
+				{t(loc, 'tabEvents')}
 			</button>
 			<button
 				id="tab-yaml"
@@ -207,7 +314,7 @@
 				onclick={() => handleTabClick('yaml')}
 				onkeydown={(e) => handleTabKeydown(e, 'yaml')}
 			>
-				YAML
+				{t(loc, 'tabYaml')}
 			</button>
 			{#if kind === 'deployments'}
 				<button
@@ -221,7 +328,7 @@
 					onclick={() => handleTabClick('rollout')}
 					onkeydown={(e) => handleTabKeydown(e, 'rollout')}
 				>
-					Rollout
+					{t(loc, 'tabRollout')}
 				</button>
 			{/if}
 			{#if kind === 'pods' || kind === 'deployments'}
@@ -236,7 +343,7 @@
 					onclick={() => handleTabClick('logs')}
 					onkeydown={(e) => handleTabKeydown(e, 'logs')}
 				>
-					Логи
+					{t(loc, 'tabLogs')}
 				</button>
 			{/if}
 		</div>

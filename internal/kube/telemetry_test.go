@@ -155,3 +155,43 @@ func TestTelemetryPreviousLogsUsesBoundsAndNoFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestTelemetryClusterMetricsList(t *testing.T) {
+	c := telemetryTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case metricsVersionPath + "/nodes":
+			_, _ = fmt.Fprint(w, `{"apiVersion":"metrics.k8s.io/v1beta1","kind":"NodeMetricsList","items":[{"metadata":{"name":"n1"},"timestamp":"2026-11-20T12:00:00Z","window":"30s","usage":{"cpu":"500m","memory":"1024Mi"}}]}`)
+		case metricsVersionPath + "/pods":
+			_, _ = fmt.Fprint(w, `{"apiVersion":"metrics.k8s.io/v1beta1","kind":"PodMetricsList","items":[{"metadata":{"name":"p1","namespace":"apps"},"timestamp":"2026-11-20T12:00:00Z","window":"30s","containers":[{"name":"a","usage":{"cpu":"100m","memory":"64Mi"}},{"name":"b","usage":{"cpu":"200m","memory":"128Mi"}}]},{"metadata":{"name":"p2","namespace":"apps"},"timestamp":"2026-11-20T12:00:00Z","window":"30s","containers":[{"name":"main","usage":{"cpu":"150m","memory":"64Mi"}},{"name":"sidecar","usage":{"memory":"128Mi"}}]}]}`)
+		case metricsVersionPath + "/namespaces/empty/pods":
+			w.WriteHeader(404)
+		case metricsVersionPath:
+			_, _ = fmt.Fprint(w, `{"kind":"APIResourceList","groupVersion":"metrics.k8s.io/v1beta1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	nodes, err := c.GetClusterMetricsList(context.Background(), "nodes", "")
+	if err != nil || !nodes.Available || len(nodes.Items) != 1 || nodes.Items[0].Usage.CPU.Value != 0.5 || nodes.Items[0].Usage.Memory.Value != 1024 || nodes.Items[0].Partial {
+		t.Fatalf("bad node list: %#v err=%v", nodes, err)
+	}
+	pods, err := c.GetClusterMetricsList(context.Background(), "pods", "*")
+	if err != nil || !pods.Available || len(pods.Items) != 2 || pods.Items[0].Usage.CPU == nil || pods.Items[0].Usage.Memory == nil || pods.Items[0].Usage.Memory.Value != 192 || pods.Items[0].Partial {
+		t.Fatalf("bad complete pod list: %#v err=%v", pods.Items, err)
+	}
+	// Two containers where one is missing CPU must NOT emit a partial CPU sum, while keeping complete Memory and container names.
+	partialPod := pods.Items[1]
+	if partialPod.Name != "p2" || !partialPod.Partial || partialPod.Usage.CPU != nil || partialPod.Usage.Memory == nil || partialPod.Usage.Memory.Value != 192 || len(partialPod.MeasuredContainers) != 2 || partialPod.MeasuredContainers[0] != "main" || partialPod.MeasuredContainers[1] != "sidecar" {
+		t.Fatalf("expected omitted partial CPU with valid memory=192 and partial=true, got %#v", partialPod)
+	}
+	empty, err := c.GetClusterMetricsList(context.Background(), "pods", "empty")
+	if err != nil || !empty.Available || len(empty.Items) != 0 {
+		t.Fatalf("bad empty pod list: %#v err=%v", empty, err)
+	}
+	missingClient := telemetryTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	if _, err := missingClient.GetClusterMetricsList(context.Background(), "nodes", ""); err == nil || string(security.SanitizeK8sError(err).Code) != "METRICS_API_MISSING" {
+		t.Fatalf("expected METRICS_API_MISSING, got %v", err)
+	}
+}

@@ -11,6 +11,11 @@ const mocks = vi.hoisted(() => ({ goto: vi.fn(), subscribeLogs: vi.fn((_config: 
 vi.mock('$app/navigation', () => ({ goto: mocks.goto }));
 vi.mock('$app/state', () => ({ page: mocks.page }));
 vi.mock('../lib/api/websocket', () => ({ getSharedWebSocket: () => mocks }));
+vi.mock(import('../lib/api/portForward'), async (original) => ({
+	...(await original()),
+	portForwardEnabled: vi.fn().mockResolvedValue(false),
+	forwardPage: () => '/unused'
+}));
 let app: Record<string, any> | undefined;
 let target: HTMLDivElement;
 const pod = (): RawResource => ({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'test', namespace: 'apps', uid: 'pod-uid' }, spec: { containers: [{ name: 'api' }], initContainers: [{ name: 'setup' }] }, status: { phase: 'Pending', conditions: [{ type: 'Ready', status: 'Unknown' }], containerStatuses: [{ name: 'api', state: { waiting: { reason: 'PodInitializing' } } }], initContainerStatuses: [{ name: 'setup', state: { running: {} } }] } });
@@ -145,5 +150,7 @@ describe('Pod diagnostic integration', () => {
 // Telemetry lifecycle is covered separately; this suite makes no network calls.
 vi.mock(import('../lib/api/telemetry'), async original => ({
 	...await original(),
-	getMetrics: vi.fn().mockResolvedValue({ timestamp: '2026-11-20T12:00:00Z', window: '30s', usage: {}, partial: true })
+	getMetrics: vi.fn().mockResolvedValue({ timestamp: '2026-11-20T12:00:00Z', window: '30s', usage: {}, partial: true }),
+	getNodesMetrics: vi.fn().mockResolvedValue({ timestamp: '2026-11-20T12:00:00Z', window: '30s', items: [] }),
+	getPodsMetrics: vi.fn().mockResolvedValue({ timestamp: '2026-11-20T12:00:00Z', window: '30s', items: [] })
 }));

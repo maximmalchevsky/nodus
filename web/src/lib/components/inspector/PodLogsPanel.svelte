@@ -3,6 +3,7 @@
 	import type { RawResource } from '../../api/types';
 	import { getPreviousLogs, telemetryMessage, type LogDepth, type LogSnapshot } from '../../api/telemetry';
 	import { getPodContainers, previousLogAvailability } from '../../resources/podDiagnostics';
+	import { localeStore, tr } from '../../i18n';
 	import { RefreshCw, AlertTriangle } from '@lucide/svelte';
 	import LogsTab from './LogsTab.svelte';
 
@@ -24,6 +25,7 @@
 		onLogModeChange
 	}: Props = $props();
 
+	let loc = $derived($localeStore);
 	let localMode = $state<'current' | 'previous'>('current');
 	let mode = $derived<'current' | 'previous'>(logMode ?? localMode);
 	let localContainer = $state('');
@@ -42,12 +44,13 @@
 	});
 
 	let container = $derived(localContainer);
-	let previousEvidence = $derived(container ? previousLogAvailability(pod, container) : null);
+	let previousEvidence = $derived(container ? previousLogAvailability(pod, container, loc) : null);
 	let depth = $state<LogDepth>(500);
 	let revision = $state(0);
 	let loading = $state(false);
 	let snapshot = $state<LogSnapshot | null>(null);
-	let error = $state('');
+	let rawError = $state<unknown>(null);
+	let error = $derived(rawError ? telemetryMessage(rawError, loc) : '');
 
 	function choose(name: string) {
 		localContainer = name;
@@ -71,7 +74,7 @@
 		const lines = depth;
 		void revision;
 		snapshot = null;
-		error = '';
+		rawError = null;
 		loading = false;
 		if (!previous || !ns || !uid || !selected) return;
 		const controller = new AbortController();
@@ -82,7 +85,7 @@
 					if (!controller.signal.aborted) snapshot = result;
 				})
 				.catch(e => {
-					if (!controller.signal.aborted) error = telemetryMessage(e);
+					if (!controller.signal.aborted) rawError = e;
 				})
 				.finally(() => {
 					if (!controller.signal.aborted) loading = false;
@@ -92,8 +95,8 @@
 	});
 </script>
 
-<div class="log-modes" aria-label="Режим логов">
-	<button type="button" class="hdr-btn" aria-pressed={mode === 'current'} onclick={() => selectMode('current')}>Текущие</button>
+<div class="log-modes" aria-label={tr(loc, 'Режим логов', 'Log mode')}>
+	<button type="button" class="hdr-btn" aria-pressed={mode === 'current'} onclick={() => selectMode('current')}>{tr(loc, 'Текущие', 'Current')}</button>
 	<button
 		type="button"
 		class="hdr-btn"
@@ -101,20 +104,20 @@
 		disabled={!pod.metadata.uid || !pod.metadata.namespace || !containers.length}
 		onclick={() => selectMode('previous')}
 	>
-		Предыдущие
+		{tr(loc, 'Предыдущие', 'Previous')}
 	</button>
 	{#if mode === 'previous'}
-		<span class="mode-note">Снимок предыдущего запуска · без live-потока</span>
+		<span class="mode-note">{tr(loc, 'Снимок предыдущего запуска · без live-потока', 'Previous container run snapshot · not live-streaming')}</span>
 	{/if}
 </div>
 
 {#if mode === 'current'}
 	<LogsTab {clusterId} {pod} initialContainer={container} onContainerChange={choose} />
 {:else}
-	<section class="previous" aria-label="Логи предыдущего запуска">
+	<section class="previous" aria-label={tr(loc, 'Логи предыдущего запуска', 'Previous container run logs')}>
 		<div class="previous-controls">
 			<label class="prev-field">
-				<span>Контейнер</span>
+				<span>{tr(loc, 'Контейнер', 'Container')}</span>
 				<select class="log-container-picker" value={container} onchange={e => choose(e.currentTarget.value)}>
 					{#each containers as c (c.name)}
 						<option value={c.name}>{c.name}</option>
@@ -122,7 +125,7 @@
 				</select>
 			</label>
 			<label class="prev-field">
-				<span>Строк</span>
+				<span>{tr(loc, 'Строк', 'Lines')}</span>
 				<select
 					class="log-container-picker"
 					value={String(depth)}
@@ -138,20 +141,20 @@
 			</label>
 			<button type="button" class="hdr-btn hdr-btn-quiet" disabled={loading || !pod.metadata.namespace || !pod.metadata.uid || !container} onclick={() => revision++}>
 				<RefreshCw size={13} class={loading ? 'spinning' : ''} />
-				<span>Обновить снимок</span>
+				<span>{tr(loc, 'Обновить снимок', 'Refresh snapshot')}</span>
 			</button>
 			{#if previousEvidence?.available}
 				<span class="prev-evidence">
-					lastState.terminated: {previousEvidence.reason} · exit {previousEvidence.exitCode ?? 'не указан'}
+					lastState.terminated: {previousEvidence.reason} · exit {previousEvidence.exitCode ?? tr(loc, 'не указан', 'not reported')}
 				</span>
 			{/if}
 		</div>
 		{#if !pod.metadata.namespace || !pod.metadata.uid || !container}
 			<div class="log-panel-state log-panel-state-warn" role="status">
-				Поток недоступен: недостаточно данных Pod или контейнера для чтения предыдущих логов.
+				{tr(loc, 'Поток недоступен: недостаточно данных Pod или контейнера для чтения предыдущих логов.', 'Logs unavailable: insufficient Pod or container metadata to read previous logs.')}
 			</div>
 		{:else if loading}
-			<div class="log-panel-state" role="status">Загрузка предыдущих логов…</div>
+			<div class="log-panel-state" role="status">{tr(loc, 'Загрузка предыдущих логов…', 'Loading previous logs…')}</div>
 		{:else if error}
 			<div class="log-inline-notice log-inline-notice-error" role="status">
 				<div style="display:flex; align-items:center; gap:8px;">
@@ -162,7 +165,7 @@
 		{:else if snapshot}
 			{#if snapshot.truncated}
 				<div class="log-inline-notice log-inline-notice-info" role="status">
-					Часть логов обрезана из-за ограничения размера или числа строк.
+					{tr(loc, 'Часть логов обрезана из-за ограничения размера или числа строк.', 'Logs output was truncated due to size or line limit.')}
 				</div>
 			{/if}
 			{#if snapshot.text}
@@ -170,7 +173,7 @@
 					<pre class="previous-pre">{snapshot.text}</pre>
 				</div>
 			{:else}
-				<div class="log-panel-state" role="status">Снимок пуст.</div>
+				<div class="log-panel-state" role="status">{tr(loc, 'Снимок пуст.', 'Snapshot is empty.')}</div>
 			{/if}
 		{/if}
 	</section>

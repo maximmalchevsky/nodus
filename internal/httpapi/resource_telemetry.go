@@ -22,6 +22,28 @@ func (s *Server) resourceMetrics(c fiber.Ctx, namespace string) error {
 		return c.JSON(sample)
 	})
 }
+func (s *Server) handleNodeMetricsList(c fiber.Ctx) error {
+	return s.genericRequest(c, func(ctx context.Context, client *kube.K8sClient) error {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		list, err := client.GetClusterMetricsList(ctx, "nodes", "")
+		if err != nil {
+			return err
+		}
+		return c.JSON(list)
+	})
+}
+func (s *Server) handlePodMetricsList(c fiber.Ctx) error {
+	return s.genericRequest(c, func(ctx context.Context, client *kube.K8sClient) error {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		list, err := client.GetClusterMetricsList(ctx, "pods", c.Query("namespace"))
+		if err != nil {
+			return err
+		}
+		return c.JSON(list)
+	})
+}
 func (s *Server) handleNodeMetrics(c fiber.Ctx) error { return s.resourceMetrics(c, "") }
 func (s *Server) handlePodMetrics(c fiber.Ctx) error {
 	return s.resourceMetrics(c, c.Params("namespace"))

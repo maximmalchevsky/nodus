@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { localeStore, tr } from '../../i18n';
 
 	interface Props {
 		open: boolean;
@@ -10,6 +11,7 @@
 	}
 
 	let { open, title, children, footer, onClose }: Props = $props();
+	let loc = $derived($localeStore);
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape' && open) {
@@ -39,7 +41,7 @@
 				<button
 					class="modal-close"
 					onclick={onClose}
-					aria-label="Закрыть"
+					aria-label={tr(loc, 'Закрыть', 'Close')}
 				>
 					&times;
 				</button>

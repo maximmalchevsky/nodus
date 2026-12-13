@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { ChevronLeft, ChevronRight, Menu, X } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
@@ -9,10 +10,25 @@
 		namespacesForbiddenStore,
 		isCurrentResourceClusterScoped
 	} from '../../stores/clusters';
+	import {
+		backHistoryTarget,
+		canGoBack,
+		canGoForward,
+		describeHistoryUrl,
+		forwardHistoryTarget,
+		stepHistory
+	} from '../../stores/navHistory';
+	import { localeStore, t, tr } from '../../i18n';
+	import { getSchema, isValidResourceKind } from '../../resources/schemaRegistry';
 
 	interface Props {
 		sidebarMobileOpen?: boolean;
 		onToggleSidebarMobile?: () => void;
+	}
+
+	interface Crumb {
+		label: string;
+		href?: string;
 	}
 
 	let { sidebarMobileOpen = false, onToggleSidebarMobile }: Props = $props();
@@ -20,7 +36,13 @@
 	let manualNsInput = $state(false);
 	let manualNsValue = $state('');
 
+	let loc = $derived($localeStore);
 	let currentNamespace = $derived(page.url.searchParams.get('ns') || '*');
+
+	$effect(() => {
+		void $activeClusterId;
+		manualNsInput = false;
+	});
 
 	function handleClusterSelect(e: Event) {
 		const target = e.target as HTMLSelectElement;
@@ -39,7 +61,11 @@
 		} else {
 			url.searchParams.set('ns', newNs);
 		}
-		goto(url.pathname + url.search, { replace: true, reset: false });
+		goto(url.pathname + url.search);
+	}
+
+	function handleStepHistory(direction: -1 | 1) {
+		stepHistory(direction, (targetUrl) => goto(targetUrl));
 	}
 
 	function handleNsSelect(e: Event) {
@@ -84,9 +110,87 @@
 		}
 		return parts.join(' · ') || $activeCluster.id;
 	});
+
+	let breadcrumbs = $derived.by<Crumb[]>(() => {
+		const pathname = page.url.pathname;
+		if (pathname === '/settings') {
+			return [{ label: t(loc, 'settings') }];
+		}
+		if (pathname === '/clusters') {
+			return [{ label: t(loc, 'connections') }];
+		}
+		if (pathname === '/clusters/add') {
+			return [{ label: t(loc, 'connections'), href: '/clusters' }, { label: t(loc, 'importKubeconfig') }];
+		}
+		const connMatch = pathname.match(/^\/clusters\/([^/]+)\/connection\/?$/);
+		if (connMatch) {
+			const cId = decodeURIComponent(connMatch[1]);
+			const found = $clustersStore.find((c) => c.id === cId);
+			return [
+				{ label: t(loc, 'connections'), href: '/clusters' },
+				{ label: found?.displayName || found?.context || cId }
+			];
+		}
+
+		const cId = $activeClusterId || page.params.id;
+		if (!cId) return [];
+
+		const overviewHref = `/c/${encodeURIComponent(cId)}`;
+
+		if (/^\/c\/[^/]+\/?$/.test(pathname)) {
+			return [{ label: t(loc, 'clusterOverview') }];
+		}
+		if (/^\/c\/[^/]+\/topology\/?$/.test(pathname)) {
+			return [{ label: t(loc, 'overview'), href: overviewHref }, { label: t(loc, 'topology') }];
+		}
+		if (/^\/c\/[^/]+\/certificates\/?$/.test(pathname)) {
+			return [{ label: t(loc, 'overview'), href: overviewHref }, { label: t(loc, 'certificates') }];
+		}
+		if (/^\/c\/[^/]+\/port-forward\/?$/.test(pathname)) {
+			return [{ label: t(loc, 'overview'), href: overviewHref }, { label: t(loc, 'portForward') }];
+		}
+		if (/^\/c\/[^/]+\/api\/?$/.test(pathname)) {
+			return [{ label: t(loc, 'overview'), href: overviewHref }, { label: t(loc, 'apiCatalog') }];
+		}
+
+		const apiParts = pathname.match(/^\/c\/[^/]+\/api\/([^/]+)\/([^/]+)\/([^/]+)(?:\/([^/]+)\/([^/]+))?\/?$/);
+		if (apiParts) {
+			const [, group, version, resource, ns, name] = apiParts.map(decodeURIComponent);
+			const listHref = `/c/${encodeURIComponent(cId)}/api/${encodeURIComponent(group)}/${encodeURIComponent(version)}/${encodeURIComponent(resource)}`;
+			const crumbs: Crumb[] = [
+				{ label: t(loc, 'apiCatalog'), href: `/c/${encodeURIComponent(cId)}/api` },
+				name ? { label: resource, href: listHref } : { label: resource }
+			];
+			if (name) {
+				crumbs.push({ label: ns && ns !== '_cluster' ? `${ns}/${name}` : name });
+			}
+			return crumbs;
+		}
+
+		const resParam = page.params.resource;
+		if (resParam && isValidResourceKind(resParam)) {
+			const schema = getSchema(resParam);
+			const listUrl = new URL(page.url.href);
+			listUrl.pathname = `/c/${encodeURIComponent(cId)}/resources/${encodeURIComponent(resParam)}`;
+			for (const k of ['tab', 'container', 'logMode']) listUrl.searchParams.delete(k);
+			const itemName = page.params.name;
+			const itemNs = page.params.namespace;
+			const crumbs: Crumb[] = [
+				itemName ? { label: schema.displayName, href: listUrl.pathname + listUrl.search } : { label: schema.displayName }
+			];
+			if (itemName) {
+				crumbs.push({
+					label: itemNs && itemNs !== '_cluster' ? `${itemNs}/${itemName}` : itemName
+				});
+			}
+			return crumbs;
+		}
+
+		return [];
+	});
 </script>
 
-<header class="workspace-top-bar" aria-label="Верхняя панель кластера">
+<header class="workspace-top-bar" aria-label={t(loc, 'topBarAria')}>
 	<div class="ws-left">
 		<button
 			type="button"
@@ -94,25 +198,46 @@
 			id="mobile-burger-btn"
 			aria-controls="sidebar"
 			aria-expanded={sidebarMobileOpen}
-			aria-label="Открыть навигацию"
-			title="Открыть навигацию"
+			aria-label={t(loc, 'openNav')}
+			title={t(loc, 'openNav')}
 			onclick={onToggleSidebarMobile}
 		>
-			<svg style="width:16px;height:16px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-				<line x1="3" y1="12" x2="21" y2="12"></line>
-				<line x1="3" y1="6" x2="21" y2="6"></line>
-				<line x1="3" y1="18" x2="21" y2="18"></line>
-			</svg>
+			<Menu size={16} aria-hidden="true" />
 		</button>
+
+		<div class="ws-history-nav" role="group" aria-label={tr(loc, 'История переходов', 'Navigation history')}>
+			<button
+				type="button"
+				class="ws-history-btn"
+				id="btn-history-back"
+				disabled={!$canGoBack}
+				aria-label={t(loc, 'historyBack')}
+				title={$backHistoryTarget ? `${t(loc, 'historyBack')}: ${describeHistoryUrl($backHistoryTarget.url, loc)}` : t(loc, 'historyBack')}
+				onclick={() => handleStepHistory(-1)}
+			>
+				<ChevronLeft size={14} aria-hidden="true" />
+			</button>
+			<button
+				type="button"
+				class="ws-history-btn"
+				id="btn-history-forward"
+				disabled={!$canGoForward}
+				aria-label={t(loc, 'historyForward')}
+				title={$forwardHistoryTarget ? `${t(loc, 'historyForward')}: ${describeHistoryUrl($forwardHistoryTarget.url, loc)}` : t(loc, 'historyForward')}
+				onclick={() => handleStepHistory(1)}
+			>
+				<ChevronRight size={14} aria-hidden="true" />
+			</button>
+		</div>
 
 		<select
 			class="cluster-select"
 			id="cluster-select"
-			aria-label="Выбор кластера"
+			aria-label={t(loc, 'clusterSelectAria')}
 			value={$activeClusterId || '__all__'}
 			onchange={handleClusterSelect}
 		>
-			<option value="__all__">Все подключения</option>
+			<option value="__all__">{t(loc, 'allConnections')}</option>
 			{#each $clustersStore as cluster (cluster.id)}
 				<option value={cluster.id}>
 					{cluster.displayName || cluster.context || cluster.id}
@@ -125,9 +250,9 @@
 				<div class="ws-manual-ns">
 					<input
 						type="text"
-						class="input ws-manual-ns-input"
-						aria-label="Ввести namespace вручную"
-						placeholder="namespace"
+						class="ns-input ws-manual-ns-input"
+						aria-label={t(loc, 'nsSelectAria')}
+						placeholder={t(loc, 'enterNsPlaceholder')}
 						bind:value={manualNsValue}
 						onkeydown={(e) => {
 							if (e.key === 'Enter') submitManualNs();
@@ -135,17 +260,17 @@
 						}}
 					/>
 					<button type="button" class="btn btn-sm btn-primary" onclick={submitManualNs}>OK</button>
-					<button type="button" class="btn btn-sm btn-ghost" aria-label="Отменить ввод namespace" onclick={() => (manualNsInput = false)}>✕</button>
+					<button type="button" class="btn btn-sm btn-ghost" aria-label={t(loc, 'cancelNsManual')} onclick={() => (manualNsInput = false)}><X size={16} /></button>
 				</div>
 			{:else}
 				<select
 					class="ns-select"
 					id="global-ns-select"
-					aria-label="Выбор namespace"
+					aria-label={t(loc, 'nsSelectAria')}
 					value={currentNamespace}
 					onchange={handleNsSelect}
 				>
-					<option value="*">All namespaces</option>
+					<option value="*">{t(loc, 'allNamespaces')}</option>
 					{#if $availableNamespacesStore.length > 0}
 						{#each $availableNamespacesStore as ns}
 							<option value={ns}>{ns}</option>
@@ -154,12 +279,31 @@
 						<option value={currentNamespace}>{currentNamespace}</option>
 					{/if}
 					<option value="__manual__">
-						{$namespacesForbiddenStore ? 'Ввести namespace (403)...' : 'Ввести вручную...'}
+						{$namespacesForbiddenStore ? t(loc, 'enterNsForbidden') : t(loc, 'enterNsManual')}
 					</option>
 				</select>
 			{/if}
 		{/if}
 
+		{#if breadcrumbs.length > 0}
+			<nav class="ws-breadcrumbs" aria-label={t(loc, 'breadcrumbsAria')}>
+				{#each breadcrumbs as crumb, idx (idx)}
+					{#if idx > 0}
+						<ChevronRight size={12} class="ws-breadcrumb-sep" aria-hidden="true" />
+					{/if}
+					{#if crumb.href && idx < breadcrumbs.length - 1}
+						<a class="ws-breadcrumb-link" href={crumb.href} title={crumb.label}>{crumb.label}</a>
+					{:else}
+						<span class="ws-breadcrumb-current" title={crumb.label} aria-current={idx === breadcrumbs.length - 1 ? 'page' : undefined}>
+							{crumb.label}
+						</span>
+					{/if}
+				{/each}
+			</nav>
+		{/if}
+	</div>
+
+	<div class="ws-right">
 		{#if $activeCluster}
 			<div class="context-tag" id="context-tag" title={contextLabel}>
 				<span class="context-dot {clusterStatusClass}" aria-hidden="true"></span>
@@ -167,6 +311,4 @@
 			</div>
 		{/if}
 	</div>
-
-	<div class="ws-right"></div>
 </header>

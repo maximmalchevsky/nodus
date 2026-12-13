@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { localeStore, tr } from '../../i18n';
+
 	interface Props {
 		namespaces: string[];
 		selectedNamespace: string;
@@ -13,6 +15,7 @@
 		onSelect
 	}: Props = $props();
 
+	let loc = $derived($localeStore);
 	let manualMode = $state(false);
 	let manualInput = $state('');
 
@@ -43,24 +46,24 @@
 	{#if isForbidden || manualMode}
 		<form class="manual-ns-form" onsubmit={handleManualSubmit}>
 			<label class="field-label" for="manual-ns-input">
-				Пространство имён {isForbidden ? '(список недоступен: 403)' : ''}:
+				{tr(loc, 'Пространство имён', 'Namespace')} {isForbidden ? tr(loc, '(список недоступен: 403)', '(list unavailable: 403)') : ''}:
 			</label>
 			<div class="inline-actions">
 				<input
 					id="manual-ns-input"
 					class="input input-sm"
 					type="text"
-					placeholder="default, kube-system или *"
+					placeholder={tr(loc, 'default, kube-system или *', 'default, kube-system or *')}
 					bind:value={manualInput}
 				/>
-				<button type="submit" class="btn btn-sm btn-primary">Применить</button>
+				<button type="submit" class="btn btn-sm btn-primary">{tr(loc, 'Применить', 'Apply')}</button>
 				{#if !isForbidden && namespaces.length > 0}
 					<button
 						type="button"
 						class="btn btn-sm btn-ghost"
 						onclick={() => (manualMode = false)}
 					>
-						К списку
+						{tr(loc, 'К списку', 'Back to list')}
 					</button>
 				{/if}
 			</div>
@@ -73,11 +76,11 @@
 			value={selectedNamespace}
 			onchange={handleDropdownChange}
 		>
-			<option value="*">Все namespaces (*)</option>
+			<option value="*">{tr(loc, 'Все namespaces (*)', 'All namespaces (*)')}</option>
 			{#each namespaces as ns (ns)}
 				<option value={ns}>{ns}</option>
 			{/each}
-			<option value="__manual__">Ввести вручную...</option>
+			<option value="__manual__">{tr(loc, 'Ввести вручную...', 'Enter manually...')}</option>
 		</select>
 	{/if}
 </div>

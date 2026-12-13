@@ -2,6 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import { api, ApiClientError } from '../../api/client';
 	import type { RawResource } from '../../api/types';
+	import { localeStore, tr } from '../../i18n';
 	import { Lock, Eye, EyeOff, AlertTriangle, Clock } from '@lucide/svelte';
 
 	interface Props {
@@ -11,12 +12,20 @@
 	}
 
 	let { clusterId, secret, onRefreshNeeded }: Props = $props();
+	let loc = $derived($localeStore);
 
 	// Local-only in-memory component state. NEVER stored in stores, localStorage, or cache.
 	let revealedValues = $state<Record<string, { value: string; isBinary: boolean; expiresAt: number; timeLeft: number }>>({});
 	let revealingKey = $state<string | null>(null);
 	let confirmKey = $state<string | null>(null);
-	let errorMessage = $state<string | null>(null);
+	let errorState = $state<{ type: 'conflict' | 'reveal'; message?: string } | null>(null);
+	let errorMessage = $derived(
+		errorState
+			? errorState.type === 'conflict'
+				? tr(loc, 'Секрет был изменён в кластере (409 Conflict). Обновите ресурс.', 'Secret was modified in the cluster (409 Conflict). Refresh the resource.')
+				: errorState.message || tr(loc, 'Не удалось раскрыть значение ключа', 'Failed to reveal secret key')
+			: null
+	);
 
 	let abortController: AbortController | null = null;
 	let currentGeneration = 0;
@@ -43,7 +52,7 @@
 		revealedValues = {};
 		revealingKey = null;
 		confirmKey = null;
-		errorMessage = null;
+		errorState = null;
 	}
 
 	function checkExpiry() {
@@ -103,7 +112,7 @@
 		const gen = ++currentGeneration;
 		confirmKey = null;
 		revealingKey = key;
-		errorMessage = null;
+		errorState = null;
 
 		if (abortController) {
 			abortController.abort();
@@ -150,10 +159,10 @@
 
 			if (err instanceof ApiClientError && (err.status === 409 || err.code === 'RESOURCE_CHANGED')) {
 				clearRevealedData();
-				errorMessage = 'Секрет был изменён в кластере (409 Conflict). Обновите ресурс.';
+				errorState = { type: 'conflict' };
 				onRefreshNeeded?.();
 			} else {
-				errorMessage = err?.message || 'Не удалось раскрыть значение ключа';
+				errorState = { type: 'reveal', message: err?.message };
 			}
 		} finally {
 			if (gen === currentGeneration) {
@@ -205,10 +214,10 @@
 	<div class="section-title">
 		<span style="display:inline-flex; align-items:center; gap:6px;">
 			<Lock size={13} />
-			Ключи секрета ({dataKeys.length})
+			{tr(loc, 'Ключи секрета', 'Secret keys')} ({dataKeys.length})
 		</span>
 		<span class="footer-notice" style="padding:0;">
-			Значения маскированы · Раскрытие на 30 сек
+			{tr(loc, 'Значения маскированы · Раскрытие на 30 сек', 'Values masked · Reveal for 30s')}
 		</span>
 	</div>
 
@@ -223,7 +232,7 @@
 
 	{#if dataKeys.length === 0}
 		<div style="padding: 24px; text-align: center; color: var(--text-dim); font-size: 12px;">
-			Секрет не содержит ключей данных.
+			{tr(loc, 'Секрет не содержит ключей данных.', 'Secret has no data keys.')}
 		</div>
 	{:else}
 		<div style="display: flex; flex-direction: column;">
@@ -237,7 +246,7 @@
 							{#if isRevealed}
 								<span class="secret-timer-badge">
 									<Clock size={11} style="display:inline; vertical-align:middle; margin-right:2px;" />
-									скроется через {item.timeLeft}с
+									{tr(loc, `скроется через ${item.timeLeft}с`, `hiding in ${item.timeLeft}s`)}
 								</span>
 								{#if item.isBinary}
 									<span class="k8s-tag" style="color: var(--status-warn);">binary base64</span>
@@ -257,26 +266,26 @@
 							<button
 								class="btn btn-sm btn-ghost"
 								onclick={() => hideKey(key)}
-								title="Скрыть значение"
+								title={tr(loc, 'Скрыть значение', 'Hide value')}
 							>
 								<EyeOff size={13} />
-								<span>Скрыть</span>
+								<span>{tr(loc, 'Скрыть', 'Hide')}</span>
 							</button>
 						{:else if confirmKey === key}
 							<div class="secret-reveal-confirm">
-								<span style="color: var(--status-warn); font-size: 11px;">Раскрыть?</span>
+								<span style="color: var(--status-warn); font-size: 11px;">{tr(loc, 'Раскрыть?', 'Reveal?')}</span>
 								<button
 									class="btn btn-sm btn-primary"
 									disabled={revealingKey === key}
 									onclick={() => executeReveal(key)}
 								>
-									{revealingKey === key ? 'Загрузка...' : 'Да'}
+									{revealingKey === key ? tr(loc, 'Загрузка...', 'Loading...') : tr(loc, 'Да', 'Yes')}
 								</button>
 								<button
 									class="btn btn-sm btn-ghost"
 									onclick={() => (confirmKey = null)}
 								>
-									Отмена
+									{tr(loc, 'Отмена', 'Cancel')}
 								</button>
 							</div>
 						{:else}
@@ -284,10 +293,10 @@
 								class="btn btn-sm btn-ghost"
 								disabled={revealingKey === key}
 								onclick={() => (confirmKey = key)}
-								title="Раскрыть значение ключа"
+								title={tr(loc, 'Раскрыть значение ключа', 'Reveal key value')}
 							>
 								<Eye size={13} />
-								<span>Раскрыть</span>
+								<span>{tr(loc, 'Раскрыть', 'Reveal')}</span>
 							</button>
 						{/if}
 					</div>

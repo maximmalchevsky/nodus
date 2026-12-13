@@ -153,8 +153,9 @@ describe('Top bar and Pods list visual cleanup', () => {
 
 		expect(target.querySelector('.page-count-badge')?.textContent?.trim()).toBe('1');
 		expect(target.querySelector('.page-summary-alert')).toBeNull();
-		expect(target.querySelector('.page-summary-line')?.textContent).toContain('0 ready');
-		expect(target.querySelector('.resource-summary-attention.status-warn')?.textContent).toBe('1 not ready');
+		expect(target.querySelector('.page-summary-line')).toBeNull();
+		expect(target.querySelector('.status-filter-bar')?.textContent).toContain('Не готовы');
+		expect(target.querySelector('.status-filter-bar')?.textContent).toContain('1');
 
 		expect(target.querySelector('td.res-col-mono.res-col-muted')?.textContent?.trim()).toBe('apps');
 		const readyHeader = Array.from(target.querySelectorAll('th')).find((th) => th.textContent?.trim() === 'Ready');

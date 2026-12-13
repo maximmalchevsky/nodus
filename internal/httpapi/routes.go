@@ -144,7 +144,9 @@ func (s *Server) setupRoutes() {
 	api.Get("/clusters/:id/api-resources/:group/:version/:resource/:namespace/:name/yaml", s.handleGenericYAML)
 
 	// Telemetry has its own fixed, read-only endpoints.
+	api.Get("/clusters/:id/telemetry/nodes", s.handleNodeMetricsList)
 	api.Get("/clusters/:id/telemetry/nodes/:name", s.handleNodeMetrics)
+	api.Get("/clusters/:id/telemetry/pods", s.handlePodMetricsList)
 	api.Get("/clusters/:id/telemetry/pods/:namespace/:name", s.handlePodMetrics)
 	api.Get("/clusters/:id/telemetry/pods/:namespace/:name/previous-logs", s.handlePreviousLogs)
 

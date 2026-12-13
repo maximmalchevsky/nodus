@@ -1,5 +1,7 @@
+import { get } from 'svelte/store';
 import { ApiClientError, ensureSession, request } from './client';
 import type { RawResource } from './types';
+import { localeStore, tr, type AppLocale } from '../i18n';
 
 export interface ForwardTarget { resource: 'pods' | 'services'; namespace: string; name: string; uid: string; port: number }
 export interface ForwardPod { namespace: string; name: string; uid: string; port: number }
@@ -57,18 +59,29 @@ export function advertisedTCP(kind: string, resource: RawResource): number[] {
  return [...ports].sort((a,b)=>a-b);
 }
 
-const reasons: Record<string,string> = {
- EXPIRED:'Срок сессии истёк', STOPPED:'Остановлено', START_TIMEOUT:'Истекло время запуска', CONNECTION_CLOSED:'Подключение закрыто',
- TARGET_CHANGED:'Цель изменилась или недоступна', KUBERNETES_UNAUTHORIZED:'Kubernetes не подтвердил подключение', KUBERNETES_FORBIDDEN:'Kubernetes запретил проброс',
- UPGRADE_FAILED:'Kubernetes не открыл транспорт', TRANSPORT_CLOSED:'Транспорт закрылся', POOL_EXHAUSTED:'Свободных портов нет', PORT_FORWARD_POOL_EXHAUSTED:'Свободных портов нет'
-};
-export function forwardReason(code?: string) { return code ? reasons[code] || 'Сессия завершилась' : ''; }
-export function forwardMessage(error: unknown) {
- if (error instanceof ApiClientError) {
-  if (reasons[error.code]) return reasons[error.code];
-  if (error.status===403) return 'Доступ запрещён или проброс выключен.';
-  if (error.status===409) return 'Цель или подключение изменились. Открой актуальную карточку.';
-  if (error.status===404) return 'Подключение или сессия не найдены.';
+const reasons: Record<AppLocale, Record<string, string>> = {
+ ru: {
+  EXPIRED:'Срок сессии истёк', STOPPED:'Остановлено', START_TIMEOUT:'Истекло время запуска', CONNECTION_CLOSED:'Подключение закрыто',
+  TARGET_CHANGED:'Цель изменилась или недоступна', KUBERNETES_UNAUTHORIZED:'Kubernetes не подтвердил подключение', KUBERNETES_FORBIDDEN:'Kubernetes запретил проброс',
+  UPGRADE_FAILED:'Kubernetes не открыл транспорт', TRANSPORT_CLOSED:'Транспорт закрылся', POOL_EXHAUSTED:'Свободных портов нет', PORT_FORWARD_POOL_EXHAUSTED:'Свободных портов нет'
+ },
+ en: {
+  EXPIRED:'Session expired', STOPPED:'Stopped', START_TIMEOUT:'Start timeout reached', CONNECTION_CLOSED:'Connection closed',
+  TARGET_CHANGED:'Target changed or unavailable', KUBERNETES_UNAUTHORIZED:'Kubernetes did not authenticate the connection', KUBERNETES_FORBIDDEN:'Kubernetes denied port forwarding',
+  UPGRADE_FAILED:'Kubernetes failed to open transport', TRANSPORT_CLOSED:'Transport closed', POOL_EXHAUSTED:'No free ports left', PORT_FORWARD_POOL_EXHAUSTED:'No free ports left'
  }
- return 'Не удалось выполнить запрос. Проверь список сессий перед повтором.';
+};
+export function forwardReason(code?: string, loc: AppLocale = get(localeStore)) {
+ const dict = reasons[loc] ?? reasons.ru;
+ return code ? dict[code] || tr(loc, 'Сессия завершилась', 'Session ended') : '';
+}
+export function forwardMessage(error: unknown, loc: AppLocale = get(localeStore)) {
+ const dict = reasons[loc] ?? reasons.ru;
+ if (error instanceof ApiClientError) {
+  if (dict[error.code]) return dict[error.code];
+  if (error.status===403) return tr(loc, 'Доступ запрещён или проброс выключен.', 'Access denied or port forwarding is disabled.');
+  if (error.status===409) return tr(loc, 'Цель или подключение изменились. Открой актуальную карточку.', 'Target or connection changed. Open the current inspector.');
+  if (error.status===404) return tr(loc, 'Подключение или сессия не найдены.', 'Cluster or session not found.');
+ }
+ return tr(loc, 'Не удалось выполнить запрос. Проверь список сессий перед повтором.', 'Request failed. Check the sessions list before retrying.');
 }

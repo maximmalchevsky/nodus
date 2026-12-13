@@ -6,6 +6,7 @@
 	import NetworkRelations from './NetworkRelations.svelte';
 	import { formatAge } from '../../resources/schemaRegistry';
 	import { resourceReferencePath } from '../../resources/resourceLinks';
+	import { localeStore, pluralizeLocale, tr, type AppLocale } from '../../i18n';
 	import {
 		getPodContainers,
 		currentLogAvailability,
@@ -23,17 +24,18 @@
 	}
 
 	let { clusterId, resource, kind, onRefreshNeeded, onOpenLogs, onOpenEvents }: Props = $props();
-	let podSummary = $derived(kind === 'pods' ? summarizePodOverview(resource) : null);
+	let loc = $derived($localeStore);
+	let podSummary = $derived(kind === 'pods' ? summarizePodOverview(resource, loc) : null);
 	let observations = $derived(podSummary ? podSummary.observations : []);
 	let primaryObservation = $derived(observations.find(observation => observation.severity !== 'info'));
 	let primaryContainer = $derived(primaryObservation?.container);
-	let primaryCurrent = $derived(primaryContainer ? currentLogAvailability(resource, primaryContainer) : null);
-	let primaryPrevious = $derived(primaryContainer ? previousLogAvailability(resource, primaryContainer) : null);
+	let primaryCurrent = $derived(primaryContainer ? currentLogAvailability(resource, primaryContainer, loc) : null);
+	let primaryPrevious = $derived(primaryContainer ? previousLogAvailability(resource, primaryContainer, loc) : null);
 
-	function formatDate(iso?: string): string {
+	function formatDate(iso?: string, locale: AppLocale = 'ru'): string {
 		if (!iso) return '—';
 		try {
-			return new Date(iso).toLocaleString('ru-RU');
+			return new Date(iso).toLocaleString(locale === 'en' ? 'en-US' : 'ru-RU');
 		} catch {
 			return iso;
 		}
@@ -70,7 +72,7 @@
 		return getPodContainers(resource).find(c => c.name === name && c.init === init)?.status || null;
 	}
 
-	function getContainerStateText(cs: any): { text: string; statusClass: string } {
+	function getContainerStateText(cs: any, locale: AppLocale): { text: string; statusClass: string } {
 		if (!cs || !cs.state) return { text: 'Unknown', statusClass: 'status-muted' };
 		if (cs.state.running) return { text: 'Running', statusClass: 'status-running' };
 		if (cs.state.waiting) {
@@ -82,10 +84,10 @@
 			};
 		}
 		if (cs.state.terminated) {
-			const exitCode = cs.state.terminated.exitCode ?? 'не указан';
+			const exitCode = cs.state.terminated.exitCode ?? tr(locale, 'не указан', 'not reported');
 			const isErr = typeof exitCode === 'number' && exitCode !== 0;
 			return {
-				text: `Terminated (код ${exitCode}): ${cs.state.terminated.reason || 'Завершён'}`,
+				text: `Terminated (${tr(locale, 'код', 'exit')} ${exitCode}): ${cs.state.terminated.reason || tr(locale, 'Завершён', 'Terminated')}`,
 				statusClass: isErr ? 'status-error' : 'status-muted'
 			};
 		}
@@ -120,7 +122,7 @@
 			class:pod-diagnosis-problem={Boolean(primaryObservation)}
 			class:pod-diagnosis-error={primaryObservation?.severity === 'error'}
 			class:pod-diagnosis-warn={primaryObservation?.severity === 'warning'}
-			aria-label="Диагностика Pod"
+			aria-label={tr(loc, 'Диагностика Pod', 'Pod diagnostics')}
 		>
 			<div class="pod-obs-row">
 				{#if primaryObservation}
@@ -130,35 +132,35 @@
 					{#if primaryObservation.message}<p class="pod-obs-message">{primaryObservation.message}</p>{/if}
 					{#if primaryPrevious?.available}
 						<p class="pod-obs-message pod-obs-termination">
-							Последнее завершение · {primaryPrevious.reason} · exit {primaryPrevious.exitCode ?? 'не указан'}{#if primaryPrevious.finishedAt}{' · '}<span class="tabular-num">{formatDate(primaryPrevious.finishedAt)}</span>{/if}
+							{tr(loc, 'Последнее завершение', 'Last termination')} · {primaryPrevious.reason} · exit {primaryPrevious.exitCode ?? tr(loc, 'не указан', 'not reported')}{#if primaryPrevious.finishedAt}{' · '}<span class="tabular-num">{formatDate(primaryPrevious.finishedAt, loc)}</span>{/if}
 						</p>
 					{/if}
 					<code class="pod-obs-source">{primaryObservation.source}</code>
 				{:else}
 					<h2>
-						{#if podSummary.healthKind === 'healthy'}Контейнеры готовы
-						{:else if podSummary.healthKind === 'completed'}Pod завершён
-						{:else if podSummary.healthKind === 'unknown'}Недостаточно данных
+						{#if podSummary.healthKind === 'healthy'}{tr(loc, 'Контейнеры готовы', 'Containers ready')}
+						{:else if podSummary.healthKind === 'completed'}{tr(loc, 'Pod завершён', 'Pod completed')}
+						{:else if podSummary.healthKind === 'unknown'}{tr(loc, 'Недостаточно данных', 'Insufficient data')}
 						{:else}{podSummary.phaseText}{/if}
 					</h2>
 				{/if}
 				{#if onOpenEvents || (primaryContainer && onOpenLogs)}
 					<div class="pod-obs-actions">
-						{#if onOpenEvents}<button type="button" class="hdr-btn" onclick={onOpenEvents}>Связанные Events</button>{/if}
+						{#if onOpenEvents}<button type="button" class="hdr-btn" onclick={onOpenEvents}>{tr(loc, 'Связанные Events', 'Related Events')}</button>{/if}
 						{#if primaryContainer && onOpenLogs}
 							{@const container = primaryContainer}
 							{#if primaryCurrent?.available}
-								<button type="button" class="hdr-btn" onclick={() => onOpenLogs?.(container)}>Логи: {container}</button>
+								<button type="button" class="hdr-btn" onclick={() => onOpenLogs?.(container)}>{tr(loc, 'Логи', 'Logs')}: {container}</button>
 							{/if}
 							{#if primaryPrevious?.available}
 								<button
 									type="button"
 									class="hdr-btn"
-									title={`Предыдущие логи ${container}: ${primaryPrevious.reason}`}
+									title={tr(loc, `Предыдущие логи ${container}: ${primaryPrevious.reason}`, `Previous logs ${container}: ${primaryPrevious.reason}`)}
 									onclick={() => onOpenLogs?.(container, 'previous')}
-								>Предыдущие логи: {container}</button>
+								>{tr(loc, 'Предыдущие логи', 'Previous logs')}: {container}</button>
 							{/if}
-							{#if !primaryCurrent?.available}<span class="pod-obs-note">Текущий поток недоступен</span>{/if}
+							{#if !primaryCurrent?.available}<span class="pod-obs-note">{tr(loc, 'Текущий поток недоступен', 'Current stream unavailable')}</span>{/if}
 						{/if}
 					</div>
 				{/if}
@@ -166,7 +168,7 @@
 
 			<dl class="pod-fact-strip">
 				<div class="pod-fact-item">
-					<dt>Фаза Pod</dt>
+					<dt>{tr(loc, 'Фаза Pod', 'Pod phase')}</dt>
 					<dd>{podSummary.phaseText}</dd>
 				</div>
 				<div class="pod-fact-item">
@@ -175,16 +177,16 @@
 				</div>
 				{#if podSummary.hasRestarts}
 					<div class="pod-fact-item">
-						<dt>Перезапуски</dt>
+						<dt>{tr(loc, 'Перезапуски', 'Restarts')}</dt>
 						<dd class="tabular-num">
-							{podSummary.restartCount}{#if podSummary.lastRestartAge !== '—'}{' · '}{podSummary.lastRestartAge} назад{/if}
+							{podSummary.restartCount}{#if podSummary.lastRestartAge !== '—'}{' · '}{tr(loc, `${podSummary.lastRestartAge} назад`, `${podSummary.lastRestartAge} ago`)}{/if}
 						</dd>
 					</div>
 				{/if}
 			</dl>
 
 			<details class="pod-observations">
-				<summary>Поля Kubernetes</summary>
+				<summary>{tr(loc, 'Поля Kubernetes', 'Kubernetes fields')}</summary>
 				{#each observations as observation}
 					<div class="pod-obs-row">
 						<strong class:status-error={observation.severity === 'error'} class:status-warn={observation.severity === 'warning'}>{observation.title}</strong>
@@ -196,37 +198,37 @@
 		</section>
 
 		<section class="detail-section">
-			<div class="section-title">Контейнеры ({displayContainers.length})</div>
+			<div class="section-title">{tr(loc, 'Контейнеры', 'Containers')} ({displayContainers.length})</div>
 			<div class="container-list">
 				{#each displayContainers as c (c.name)}
 					{@const cs = getContainerStatus(c.name, c.isInit)}
-					{@const stateInfo = getContainerStateText(cs)}
-					{@const available = currentLogAvailability(resource, c.name)}
-					{@const prevAvailable = previousLogAvailability(resource, c.name)}
+					{@const stateInfo = getContainerStateText(cs, loc)}
+					{@const available = currentLogAvailability(resource, c.name, loc)}
+					{@const prevAvailable = previousLogAvailability(resource, c.name, loc)}
 					<div class="container-row">
 						<div class="container-head">
 							<span class="container-name">{c.isInit ? 'init / ' : ''}{c.name}</span>
 							<span class={`container-state ${stateInfo.statusClass}`}>{stateInfo.text}</span>
 						</div>
 						<div class="container-image">
-							Image: {c.image || '—'}
+							{tr(loc, 'Образ', 'Image')}: {c.image || '—'}
 						</div>
 						{#if prevAvailable.available}
 							<div class="container-termination">
-								Последнее завершение: {prevAvailable.reason} · exit {prevAvailable.exitCode ?? 'не указан'}{#if prevAvailable.finishedAt}{' · '}<span class="tabular-num">{formatDate(prevAvailable.finishedAt)}</span>{/if}
+								{tr(loc, 'Последнее завершение', 'Last termination')}: {prevAvailable.reason} · exit {prevAvailable.exitCode ?? tr(loc, 'не указан', 'not reported')}{#if prevAvailable.finishedAt}{' · '}<span class="tabular-num">{formatDate(prevAvailable.finishedAt, loc)}</span>{/if}
 							</div>
 						{/if}
 						<div class="container-meta">
-							<span>Ready: {typeof cs?.ready === 'boolean' ? (cs.ready ? 'Да' : 'Нет') : '—'}</span>
-							<span>Перезапусков: {cs?.restartCount ?? '—'}</span>
+							<span>Ready: {typeof cs?.ready === 'boolean' ? (cs.ready ? tr(loc, 'Да', 'Yes') : tr(loc, 'Нет', 'No')) : '—'}</span>
+							<span>{tr(loc, 'Перезапусков', 'Restarts')}: {cs?.restartCount ?? '—'}</span>
 							{#if onOpenLogs}
-								<button type="button" class="hdr-btn" disabled={!available.available} title={available.reason || `Текущие логи ${c.name}`} onclick={() => onOpenLogs?.(c.name)}>Логи</button>
+								<button type="button" class="hdr-btn" disabled={!available.available} title={available.reason || tr(loc, `Текущие логи ${c.name}`, `Current logs ${c.name}`)} onclick={() => onOpenLogs?.(c.name)}>{tr(loc, 'Логи', 'Logs')}</button>
 								{#if prevAvailable.available}
-									<button type="button" class="hdr-btn" title={`Предыдущие логи ${c.name}: ${prevAvailable.reason}`} onclick={() => onOpenLogs?.(c.name, 'previous')}>Предыдущие логи</button>
+									<button type="button" class="hdr-btn" title={tr(loc, `Предыдущие логи ${c.name}: ${prevAvailable.reason}`, `Previous logs ${c.name}: ${prevAvailable.reason}`)} onclick={() => onOpenLogs?.(c.name, 'previous')}>{tr(loc, 'Предыдущие логи', 'Previous logs')}</button>
 								{/if}
 							{/if}
 							{#if c.ports && c.ports.length > 0}
-								<span class="container-ports">Порты: {c.ports.map((p: any) => `${p.containerPort}/${p.protocol || 'TCP'}`).join(', ')}</span>
+								<span class="container-ports">{tr(loc, 'Порты', 'Ports')}: {c.ports.map((p: any) => `${p.containerPort}/${p.protocol || 'TCP'}`).join(', ')}</span>
 							{/if}
 						</div>
 					</div>
@@ -239,7 +241,7 @@
 		<table class="kv-table">
 			<tbody>
 				<tr>
-					<td class="kv-key">Имя</td>
+					<td class="kv-key">{tr(loc, 'Имя', 'Name')}</td>
 					<td class="kv-val">{resource.metadata.name}</td>
 				</tr>
 				{#if resource.metadata.namespace}
@@ -253,9 +255,9 @@
 					<td class="kv-val">{resource.metadata.uid || '—'}</td>
 				</tr>
 				<tr>
-					<td class="kv-key">Создан</td>
+					<td class="kv-key">{tr(loc, 'Создан', 'Created')}</td>
 					<td class="kv-val">
-						{formatDate(resource.metadata.creationTimestamp)} ({formatAge(resource.metadata.creationTimestamp)})
+						{formatDate(resource.metadata.creationTimestamp, loc)} ({formatAge(resource.metadata.creationTimestamp)})
 					</td>
 				</tr>
 				{#if resource.metadata.resourceVersion}
@@ -326,23 +328,23 @@
 	{/snippet}
 	{#snippet workloadReplicasSection()}
 		<section class="detail-section">
-			<div class="section-title">Состояние реплик</div>
+			<div class="section-title">{tr(loc, 'Состояние реплик', 'Replica status')}</div>
 			<table class="kv-table">
 				<tbody>
 					<tr>
-						<td class="kv-key">Желаемое число (Replicas)</td>
+						<td class="kv-key">{tr(loc, 'Желаемое число (Replicas)', 'Desired (Replicas)')}</td>
 						<td class="kv-val">{spec.replicas ?? status.desiredNumberScheduled ?? 1}</td>
 					</tr>
 					<tr>
-						<td class="kv-key">Готовых (Ready)</td>
+						<td class="kv-key">{tr(loc, 'Готовых (Ready)', 'Ready')}</td>
 						<td class="kv-val">{status.readyReplicas ?? status.numberReady ?? 0}</td>
 					</tr>
 					<tr>
-						<td class="kv-key">Обновлённых (Up-to-date)</td>
+						<td class="kv-key">{tr(loc, 'Обновлённых (Up-to-date)', 'Up-to-date')}</td>
 						<td class="kv-val">{status.updatedReplicas ?? status.updatedNumberScheduled ?? 0}</td>
 					</tr>
 					<tr>
-						<td class="kv-key">Доступных (Available)</td>
+						<td class="kv-key">{tr(loc, 'Доступных (Available)', 'Available')}</td>
 						<td class="kv-val">{status.availableReplicas ?? status.numberAvailable ?? 0}</td>
 					</tr>
 				</tbody>
@@ -362,12 +364,12 @@
 
 	{#if kind === 'pods'}
 		<details class="detail-section pod-observations pod-metadata-details">
-			<summary>Метаданные</summary>
+			<summary>{tr(loc, 'Метаданные', 'Metadata')}</summary>
 			{@render metadataTable()}
 		</details>
 	{:else}
 		<section class="detail-section">
-			<div class="section-title">Метаданные</div>
+			<div class="section-title">{tr(loc, 'Метаданные', 'Metadata')}</div>
 			{@render metadataTable()}
 		</section>
 	{/if}
@@ -382,7 +384,7 @@
 	{#if kind === 'pods'}
 		{#if podConditions.length > 0}
 			<section class="detail-section">
-				<div class="section-title">Условия Pod</div>
+				<div class="section-title">{tr(loc, 'Условия Pod', 'Pod Conditions')}</div>
 				<table class="kv-table">
 					<tbody>
 						{#each podConditions as cond}
@@ -449,7 +451,7 @@
 		{@const dataKeys = Object.keys((resource as any).data || {})}
 		{@const binaryKeys = Object.keys((resource as any).binaryData || {})}
 		<section class="detail-section">
-			<div class="section-title">Данные ({dataKeys.length + binaryKeys.length} ключей)</div>
+			<div class="section-title">{tr(loc, 'Данные', 'Data')} ({dataKeys.length + binaryKeys.length} {pluralizeLocale(loc, dataKeys.length + binaryKeys.length, ['ключ', 'ключа', 'ключей'], ['key', 'keys'])})</div>
 			<div style="display:flex; flex-direction:column;">
 				{#each dataKeys as k}
 					{@const val = (resource as any).data[k]}
@@ -473,11 +475,11 @@
 	<!-- SERVICE SPECIFIC -->
 	{#if kind === 'services'}
 		<section class="detail-section">
-			<div class="section-title">Спецификация Service</div>
+			<div class="section-title">{tr(loc, 'Спецификация Service', 'Service specification')}</div>
 			<table class="kv-table">
 				<tbody>
 					<tr>
-						<td class="kv-key">Тип</td>
+						<td class="kv-key">{tr(loc, 'Тип', 'Type')}</td>
 						<td class="kv-val">{spec.type || 'ClusterIP'}</td>
 					</tr>
 					<tr>
@@ -515,7 +517,7 @@
 	<!-- NODE SPECIFIC -->
 	{#if kind === 'nodes'}
 		<section class="detail-section">
-			<div class="section-title">Сведения об узле</div>
+			<div class="section-title">{tr(loc, 'Сведения об узле', 'Node info')}</div>
 			<table class="kv-table">
 				<tbody>
 					<tr>
@@ -548,7 +550,7 @@
 
 		{#if nodeAddresses.length > 0}
 			<section class="detail-section">
-				<div class="section-title">Сетевые адреса</div>
+				<div class="section-title">{tr(loc, 'Сетевые адреса', 'Network addresses')}</div>
 				<table class="kv-table">
 					<tbody>
 						{#each nodeAddresses as addr}
@@ -701,13 +703,13 @@
 	}
 
 	.pod-obs-row {
-		padding: 14px 16px;
+		padding: 12px 16px;
 		overflow-wrap: anywhere;
 	}
 
 	.pod-obs-row h2 {
 		margin: 0;
-		font-size: 16px;
+		font-size: 14px;
 		font-weight: 600;
 	}
 
@@ -719,7 +721,16 @@
 		margin-top: 12px;
 	}
 
+	.pod-obs-actions .hdr-btn {
+		max-width: 100%;
+		height: auto;
+		min-height: 28px;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
 	.pod-obs-note {
+		font-size: 12px;
 		color: var(--text-muted);
 	}
 
@@ -730,12 +741,13 @@
 	}
 
 	.pod-obs-termination {
-		color: var(--text-bright);
+		font-size: 12px;
+		color: var(--text-muted);
 	}
 
 	.pod-obs-source {
 		display: block;
-		font-size: 11.5px;
+		font-size: 12px;
 		color: var(--text-muted);
 		font-family: var(--font-mono);
 		margin-top: 4px;
@@ -747,11 +759,11 @@
 	}
 
 	.container-row {
-		padding: 10px 0;
+		padding: 12px 0;
 		border-bottom: 1px solid var(--border-subtle);
 		display: flex;
 		flex-direction: column;
-		gap: 5px;
+		gap: 4px;
 	}
 
 	.container-row:last-child {
@@ -761,19 +773,21 @@
 
 	.container-head {
 		display: flex;
-		justify-content: space-between;
 		align-items: center;
 		gap: 8px;
 		flex-wrap: wrap;
 	}
 
 	.container-name {
+		font-family: var(--font-mono);
+		overflow-wrap: anywhere;
 		font-weight: 600;
 		color: var(--text-bright);
 		font-size: 13px;
 	}
 
 	.container-state {
+		overflow-wrap: anywhere;
 		font-size: 12px;
 		font-weight: 500;
 	}

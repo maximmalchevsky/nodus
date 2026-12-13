@@ -1,6 +1,7 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { api, ApiClientError } from '../api/client';
 import type { Settings } from '../api/types';
+import { localeStore, tr } from '../i18n';
 
 const STORAGE_KEY_THEME = 'nodus_theme';
 const STORAGE_KEY_DENSITY = 'nodus_density';
@@ -102,7 +103,7 @@ export async function saveSettings(newSettings: Settings): Promise<boolean> {
 		}
 		return true;
 	} catch (err) {
-		let msg = 'Не удалось сохранить настройки на сервере';
+		let msg = tr(get(localeStore), 'Не удалось сохранить настройки на сервере', 'Failed to save settings on server');
 		if (err instanceof ApiClientError) {
 			msg = `${msg}: ${err.message}`;
 		}

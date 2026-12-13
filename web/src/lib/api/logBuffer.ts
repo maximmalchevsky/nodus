@@ -1,3 +1,6 @@
+import { get } from 'svelte/store';
+import { localeStore, tr, type AppLocale } from '../i18n';
+
 export interface LogEntrySource {
 	key: string;
 	podName: string;
@@ -103,12 +106,16 @@ export class BoundedLogBuffer {
 		}
 	}
 
-	public addGap(droppedLines: number, reason: string, source?: LogEntrySource): void {
+	public addGap(droppedLines: number, reason: string, source?: LogEntrySource, loc: AppLocale = get(localeStore)): void {
 		const prefix = source ? `[${source.podName}/${source.container}] ` : '';
 		const gapEntry: LogEntry = {
 			id: this.nextId++,
 			raw: `[gap: ${prefix}dropped ${droppedLines} lines: ${reason}]`,
-			text: `--- ${prefix}Пропущено ${droppedLines} строк (причина: ${reason}) ---`,
+			text: tr(
+				loc,
+				`--- ${prefix}Пропущено ${droppedLines} строк (причина: ${reason}) ---`,
+				`--- ${prefix}Skipped ${droppedLines} lines (reason: ${reason}) ---`
+			),
 			...(source ? { source } : {}),
 			isGap: true,
 			gapReason: reason,
@@ -159,18 +166,23 @@ export class BoundedLogBuffer {
 	private updateEvictionNotice(): void {
 		if (this.totalEvictedCount === 0) return;
 
+		const evictionText = tr(
+			get(localeStore),
+			`--- Вытеснено ${this.totalEvictedCount} старых строк (достигнут лимит буфера 2000 строк / 2 МиБ) ---`,
+			`--- Evicted ${this.totalEvictedCount} older lines (buffer limit 2000 lines / 2 MiB reached) ---`
+		);
 		// Check if first entry is an eviction gap
 		if (this.entries.length > 0 && this.entries[0].gapReason === 'buffer-eviction') {
 			this.currentBytes -= getUtf8Bytes(this.entries[0].raw);
 			this.entries[0].droppedLines = this.totalEvictedCount;
-			this.entries[0].text = `--- Вытеснено ${this.totalEvictedCount} старых строк (достигнут лимит буфера 2000 строк / 2 МиБ) ---`;
+			this.entries[0].text = evictionText;
 			this.entries[0].raw = `[buffer-eviction: ${this.totalEvictedCount} lines]`;
 			this.currentBytes += getUtf8Bytes(this.entries[0].raw);
 		} else {
 			const noticeEntry: LogEntry = {
 				id: this.nextId++,
 				raw: `[buffer-eviction: ${this.totalEvictedCount} lines]`,
-				text: `--- Вытеснено ${this.totalEvictedCount} старых строк (достигнут лимит буфера 2000 строк / 2 МиБ) ---`,
+				text: evictionText,
 				isGap: true,
 				gapReason: 'buffer-eviction',
 				droppedLines: this.totalEvictedCount
@@ -356,6 +368,24 @@ class LogLRUCache {
 		}
 	): void {
 		this.set(clusterId, namespace, name, uid, container, [], true, meta);
+	}
+
+	public clearCluster(clusterId: string): void {
+		const prefix = `${clusterId}/`;
+		for (const key of this.cache.keys()) {
+			if (key.startsWith(prefix)) {
+				this.cache.delete(key);
+			}
+		}
+	}
+
+	public clearExceptCluster(clusterId: string): void {
+		const prefix = `${clusterId}/`;
+		for (const key of this.cache.keys()) {
+			if (!key.startsWith(prefix)) {
+				this.cache.delete(key);
+			}
+		}
 	}
 }
 

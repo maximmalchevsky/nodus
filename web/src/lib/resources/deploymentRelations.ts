@@ -1,5 +1,7 @@
+import { get } from 'svelte/store';
 import { api, ApiClientError } from '../api/client';
 import type { RawResource, ResourceKind, ResourceListResponse } from '../api/types';
+import { localeStore, tr, type AppLocale } from '../i18n';
 import {
 	currentLogAvailability,
 	fields,
@@ -134,7 +136,8 @@ export async function fetchBoundedNamespaceResources(
 	clusterId: string,
 	resource: ResourceKind,
 	namespace: string,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	loc: AppLocale = get(localeStore)
 ): Promise<BoundedResourceResult> {
 	const items: RawResource[] = [];
 	const seenTokens = new Set<string>();
@@ -164,7 +167,11 @@ export async function fetchBoundedNamespaceResources(
 				return {
 					items,
 					truncated: true,
-					truncationReason: `Показаны первые ${MAX_RELATION_ITEMS} объектов: достигнут лимит загрузки для карточки.`
+					truncationReason: tr(
+						loc,
+						`Показаны первые ${MAX_RELATION_ITEMS} объектов: достигнут лимит загрузки для карточки.`,
+						`Showing the first ${MAX_RELATION_ITEMS} resources: inspector load limit reached.`
+					)
 				};
 			}
 			items.push(...page.items);
@@ -178,14 +185,22 @@ export async function fetchBoundedNamespaceResources(
 			return {
 				items,
 				truncated: true,
-				truncationReason: 'Сервер повторил токен пагинации: список может быть неполным.'
+				truncationReason: tr(
+					loc,
+					'Сервер повторил токен пагинации: список может быть неполным.',
+					'Server repeated pagination token: list may be incomplete.'
+				)
 			};
 		}
 		if (pageCount >= MAX_RELATION_PAGES) {
 			return {
 				items,
 				truncated: true,
-				truncationReason: `Загружено ${MAX_RELATION_PAGES} страниц: показана только часть списка.`
+				truncationReason: tr(
+					loc,
+					`Загружено ${MAX_RELATION_PAGES} страниц: показана только часть списка.`,
+					`Loaded ${MAX_RELATION_PAGES} pages: showing only part of the list.`
+				)
 			};
 		}
 		seenTokens.add(nextToken);
@@ -193,36 +208,60 @@ export async function fetchBoundedNamespaceResources(
 	}
 }
 
-export function formatRelationError(err: unknown, resourceLabel: string): RelationError {
+export function formatRelationError(
+	err: unknown,
+	resourceLabel: string,
+	loc: AppLocale = get(localeStore)
+): RelationError {
 	if (err instanceof ApiClientError) {
 		if (err.status === 403) {
 			return {
 				forbidden: true,
-				message: `Недостаточно прав (403 Forbidden) для чтения ${resourceLabel} в этом namespace.`
+				message: tr(
+					loc,
+					`Недостаточно прав (403 Forbidden) для чтения ${resourceLabel} в этом namespace.`,
+					`Insufficient permissions (403 Forbidden) to read ${resourceLabel} in this namespace.`
+				)
 			};
 		}
 		if (err.status === 401) {
 			return {
 				forbidden: false,
-				message: 'Сессия Nodus не подтверждена (401). Повторите запрос.'
+				message: tr(
+					loc,
+					'Сессия Nodus не подтверждена (401). Повторите запрос.',
+					'Nodus session is not authenticated (401). Retry the request.'
+				)
 			};
 		}
 		if (err.code === 'TLS_ERROR') {
 			return {
 				forbidden: false,
-				message: `Ошибка TLS-соединения при чтении ${resourceLabel}.`
+				message: tr(
+					loc,
+					`Ошибка TLS-соединения при чтении ${resourceLabel}.`,
+					`TLS connection error while reading ${resourceLabel}.`
+				)
 			};
 		}
 		if (err.code === 'UNREACHABLE') {
 			return {
 				forbidden: false,
-				message: `Кластер недоступен при чтении ${resourceLabel}.`
+				message: tr(
+					loc,
+					`Кластер недоступен при чтении ${resourceLabel}.`,
+					`Cluster is unreachable while reading ${resourceLabel}.`
+				)
 			};
 		}
 	}
 	return {
 		forbidden: false,
-		message: `Не удалось загрузить ${resourceLabel}. Повторите попытку позже.`
+		message: tr(
+			loc,
+			`Не удалось загрузить ${resourceLabel}. Повторите попытку позже.`,
+			`Failed to load ${resourceLabel}. Try again later.`
+		)
 	};
 }
 
@@ -275,7 +314,11 @@ function reportedPodRestarts(pod: RawResource): number | null {
 	return hasAny ? total : null;
 }
 
-export function buildRelatedPodView(clusterId: string, pod: RawResource): RelatedPodView {
+export function buildRelatedPodView(
+	clusterId: string,
+	pod: RawResource,
+	loc: AppLocale = get(localeStore)
+): RelatedPodView {
 	const name = pod.metadata?.name || '—';
 	const namespace = pod.metadata?.namespace;
 	const uid = pod.metadata?.uid || `${namespace || ''}/${name}`;
@@ -285,7 +328,7 @@ export function buildRelatedPodView(clusterId: string, pod: RawResource): Relate
 		rawStatus.status === 'Running' && rawStatus.statusClass === 'status-warn'
 			? 'Not ready'
 			: rawStatus.status;
-	const summary = summarizePodOverview(pod);
+	const summary = summarizePodOverview(pod, loc);
 	const readyCond = resolvePodReadyCondition(pod);
 
 	const primaryObs = summary.observations.find((o) => o.severity !== 'info');
@@ -293,7 +336,7 @@ export function buildRelatedPodView(clusterId: string, pod: RawResource): Relate
 	if (primaryObs) {
 		detailText = primaryObs.title;
 	} else if (readyCond.status === 'Unknown' && summary.healthKind === 'unknown') {
-		detailText = 'Состояние Ready не подтверждено';
+		detailText = tr(loc, 'Состояние Ready не подтверждено', 'Ready state unconfirmed');
 	}
 
 	let severityRank = 3;
@@ -335,24 +378,26 @@ export function buildRelatedPodView(clusterId: string, pod: RawResource): Relate
 	if (podPath) {
 		for (const c of orderedContainers) {
 			const containerLabel = `${c.init ? 'init/' : ''}${c.name}`;
-			const curr = currentLogAvailability(pod, c.name);
+			const curr = currentLogAvailability(pod, c.name, loc);
 			if (curr.available) {
 				logTargets.push({
 					mode: 'current',
-					label: multiContainer ? `Логи: ${containerLabel}` : `Логи (${containerLabel})`,
+					label: multiContainer
+						? tr(loc, `Логи: ${containerLabel}`, `Logs: ${containerLabel}`)
+						: tr(loc, `Логи (${containerLabel})`, `Logs (${containerLabel})`),
 					href: `${podPath}?tab=logs&container=${encodeURIComponent(c.name)}`
 				});
 			} else if (!firstUnavailableReason) {
 				firstUnavailableReason = curr.reason;
 			}
 
-			const prev = previousLogAvailability(pod, c.name);
+			const prev = previousLogAvailability(pod, c.name, loc);
 			if (prev.available) {
 				logTargets.push({
 					mode: 'previous',
 					label: multiContainer
-						? `Предыдущие: ${containerLabel}`
-						: `Предыдущие (${containerLabel})`,
+						? tr(loc, `Предыдущие: ${containerLabel}`, `Previous: ${containerLabel}`)
+						: tr(loc, `Предыдущие (${containerLabel})`, `Previous (${containerLabel})`),
 					reason: prev.reason,
 					href: `${podPath}?tab=logs&container=${encodeURIComponent(c.name)}&logMode=previous`
 				});
@@ -375,7 +420,7 @@ export function buildRelatedPodView(clusterId: string, pod: RawResource): Relate
 		logTargets,
 		logUnavailableReason:
 			logTargets.length === 0
-				? firstUnavailableReason || 'Текущие и предыдущие логи недоступны.'
+				? firstUnavailableReason || tr(loc, 'Текущие и предыдущие логи недоступны.', 'Live and previous logs are unavailable.')
 				: undefined
 	};
 }
@@ -443,7 +488,8 @@ export function buildRelatedReplicaSets(
 	clusterId: string,
 	deployment: RawResource,
 	allReplicaSets: RawResource[],
-	allPods: RawResource[] | null
+	allPods: RawResource[] | null,
+	loc: AppLocale = get(localeStore)
 ): RelatedReplicaSetView[] {
 	const namespace = deployment.metadata?.namespace || '';
 	const { ownedReplicaSets: ownedRS, podsByRsUid } = findOwnedHierarchy(
@@ -467,7 +513,7 @@ export function buildRelatedReplicaSets(
 
 		const rsUid = rs.metadata?.uid;
 		const rawPods = rsUid ? (podsByRsUid.get(rsUid) ?? []) : [];
-		const pods = rawPods.map((pod) => buildRelatedPodView(clusterId, pod));
+		const pods = rawPods.map((pod) => buildRelatedPodView(clusterId, pod, loc));
 		pods.sort((a, b) => a.severityRank - b.severityRank || a.name.localeCompare(b.name));
 
 		const notReadyDesired = desired !== null && desired > 0 && (ready === null || ready < desired);
@@ -525,7 +571,8 @@ export function buildRelatedReplicaSets(
 export async function loadDeploymentRelations(
 	clusterId: string,
 	deployment: RawResource,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	loc: AppLocale = get(localeStore)
 ): Promise<DeploymentRelationsResult> {
 	const namespace = deployment.metadata?.namespace || '';
 	const deploymentUid = deployment.metadata?.uid || '';
@@ -539,7 +586,11 @@ export async function loadDeploymentRelations(
 			replicaSetsTruncated: false,
 			replicaSetsError: {
 				forbidden: false,
-				message: 'Недостаточно идентификаторов Deployment (namespace/UID) для построения цепочки.'
+				message: tr(
+					loc,
+					'Недостаточно идентификаторов Deployment (namespace/UID) для построения цепочки.',
+					'Insufficient Deployment identifiers (namespace/UID) to build relation chain.'
+				)
 			},
 			podsAvailable: false,
 			podsTruncated: false
@@ -547,8 +598,8 @@ export async function loadDeploymentRelations(
 	}
 
 	const [rsSettled, podsSettled] = await Promise.allSettled([
-		fetchBoundedNamespaceResources(clusterId, 'replicasets', namespace, signal),
-		fetchBoundedNamespaceResources(clusterId, 'pods', namespace, signal)
+		fetchBoundedNamespaceResources(clusterId, 'replicasets', namespace, signal, loc),
+		fetchBoundedNamespaceResources(clusterId, 'pods', namespace, signal, loc)
 	]);
 
 	if (signal?.aborted) {
@@ -563,7 +614,7 @@ export async function loadDeploymentRelations(
 		}
 		const podsError =
 			podsSettled.status === 'rejected' && (podsSettled.reason as any)?.name !== 'AbortError'
-				? formatRelationError(podsSettled.reason, 'Pods')
+				? formatRelationError(podsSettled.reason, 'Pods', loc)
 				: undefined;
 		return {
 			namespace,
@@ -571,7 +622,7 @@ export async function loadDeploymentRelations(
 			fetchedAt,
 			replicaSets: [],
 			replicaSetsTruncated: false,
-			replicaSetsError: formatRelationError(rsSettled.reason, 'ReplicaSets'),
+			replicaSetsError: formatRelationError(rsSettled.reason, 'ReplicaSets', loc),
 			podsAvailable: false,
 			podsTruncated: false,
 			podsError
@@ -588,14 +639,15 @@ export async function loadDeploymentRelations(
 		if ((podsSettled.reason as any)?.name === 'AbortError') {
 			throw podsSettled.reason;
 		}
-		podsError = formatRelationError(podsSettled.reason, 'Pods');
+		podsError = formatRelationError(podsSettled.reason, 'Pods', loc);
 	}
 
 	const replicaSets = buildRelatedReplicaSets(
 		clusterId,
 		deployment,
 		rsData.items,
-		podsData ? podsData.items : null
+		podsData ? podsData.items : null,
+		loc
 	);
 
 	return {

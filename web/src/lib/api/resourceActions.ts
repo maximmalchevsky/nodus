@@ -1,5 +1,7 @@
+import { get } from 'svelte/store';
 import { ensureSession, request } from './client';
 import type { ResourceKind } from './types';
+import { localeStore, tr, type AppLocale } from '../i18n';
 
 export type ActionKind = 'create' | 'edit' | 'delete' | 'scale' | 'restart';
 export type ActionResource = 'deployments' | 'statefulsets' | 'services' | 'configmaps';
@@ -35,6 +37,15 @@ export const actionLabels: Record<ActionKind, string> = {
 	create: 'Создать из YAML', edit: 'Редактировать YAML', delete: 'Удалить',
 	scale: 'Масштабировать', restart: 'Перезапустить'
 };
+
+const actionLabelsEn: Record<ActionKind, string> = {
+	create: 'Create from YAML', edit: 'Edit YAML', delete: 'Delete',
+	scale: 'Scale', restart: 'Restart'
+};
+
+export function getActionLabel(action: ActionKind, loc: AppLocale = get(localeStore)): string {
+	return loc === 'en' ? actionLabelsEn[action] : actionLabels[action];
+}
 
 export async function resourceActionsEnabled(signal?: AbortSignal): Promise<boolean> {
 	return (await request<{resourceActions: boolean}>('/api/v1/capabilities', {signal})).resourceActions === true;

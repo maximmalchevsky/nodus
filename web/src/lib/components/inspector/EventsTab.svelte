@@ -4,6 +4,7 @@
 	import type { RawResource, ResourceKind } from '../../api/types';
 	import { formatAge } from '../../resources/schemaRegistry';
 	import { eventContainer, currentLogAvailability, previousLogAvailability } from '../../resources/podDiagnostics';
+	import { localeStore, tr } from '../../i18n';
 	import { AlertTriangle, Bell, RefreshCw } from '@lucide/svelte';
 
 	interface Props {
@@ -15,13 +16,21 @@
 	}
 
 	let { clusterId, kind, resource, onOpenLogs, requireAPIVersion = false }: Props = $props();
+	let loc = $derived($localeStore);
 	let isPodView = $derived(
 		kind === 'pods' || (kind === undefined && !requireAPIVersion && resource.kind === 'Pod')
 	);
 
 	let events = $state<RawResource[]>([]);
 	let loading = $state(true);
-	let error = $state<string | null>(null);
+	let errorState = $state<{ type: 'forbidden' | 'load'; message?: string } | null>(null);
+	let error = $derived(
+		errorState
+			? errorState.type === 'forbidden'
+				? tr(loc, 'Недостаточно прав (403 Forbidden) для чтения событий (Events).', 'Insufficient permissions (403 Forbidden) to read Events.')
+				: errorState.message || tr(loc, 'Не удалось загрузить связанные события', 'Failed to load related events')
+			: null
+	);
 	let abortController: AbortController | null = null;
 	let requestGeneration = 0;
 	let lastIdentity = '';
@@ -46,7 +55,7 @@
 		}
 		abortController = new AbortController();
 		loading = true;
-		error = null;
+		errorState = null;
 
 		const targetUid = resource.metadata.uid;
 		const targetKind = resource.kind;
@@ -87,9 +96,9 @@
 		} catch (err: any) {
 			if (generation !== requestGeneration || err?.name === 'AbortError') return;
 			if (err instanceof ApiClientError && err.status === 403) {
-				error = 'Недостаточно прав (403 Forbidden) для чтения событий (Events).';
+				errorState = { type: 'forbidden' };
 			} else {
-				error = err?.message || 'Не удалось загрузить связанные события';
+				errorState = { type: 'load', message: err?.message };
 			}
 		} finally {
 			if (generation === requestGeneration) loading = false;
@@ -115,10 +124,10 @@
 <div class="overview-scroll" class:events-console={isPodView}>
 	<div class="events-header" style={isPodView ? undefined : 'display: flex; justify-content: space-between; align-items: center;'}>
 		{#if isPodView}
-			<h2 class="events-heading">События объекта ({events.length})</h2>
+			<h2 class="events-heading">{tr(loc, 'События объекта', 'Object events')} ({events.length})</h2>
 		{:else}
 			<span style="font-size: 13px; font-weight: 500; color: var(--text-bright);">
-				События объекта ({events.length})
+				{tr(loc, 'События объекта', 'Object events')} ({events.length})
 			</span>
 		{/if}
 		<button
@@ -126,10 +135,10 @@
 			class={isPodView ? 'hdr-btn events-refresh' : 'hdr-btn'}
 			onclick={loadRelatedEvents}
 			disabled={loading}
-			title="Обновить события"
+			title={tr(loc, 'Обновить события', 'Refresh events')}
 		>
 			<RefreshCw size={13} class={loading ? 'spinning' : ''} />
-			<span>Обновить</span>
+			<span>{tr(loc, 'Обновить', 'Refresh')}</span>
 		</button>
 	</div>
 
@@ -139,7 +148,7 @@
 			class={isPodView ? 'events-loading' : ''}
 			style={isPodView ? undefined : 'padding: 32px; text-align: center; color: var(--text-muted); font-size: 12px;'}
 		>
-			Загрузка событий...
+			{tr(loc, 'Загрузка событий...', 'Loading events...')}
 		</div>
 	{:else if error}
 		<div class="alert alert-danger" class:events-error={isPodView} role="alert">
@@ -151,13 +160,17 @@
 	{:else if events.length === 0}
 		<div class="empty-state" class:events-empty={isPodView} style={isPodView ? undefined : 'padding: 32px 0;'}>
 			<Bell size={24} style="color: var(--text-dim); margin-bottom: 8px;" />
-			<div class="empty-state-title" style="font-size: 13px;">События отсутствуют</div>
+			<div class="empty-state-title" style="font-size: 13px;">{tr(loc, 'События отсутствуют', 'No events')}</div>
 			<div class="empty-state-desc">
-				В доступном ответе Kubernetes API нет связанных событий. Это не подтверждает отсутствие прошлых ошибок.
+				{tr(
+					loc,
+					'В доступном ответе Kubernetes API нет связанных событий. Это не подтверждает отсутствие прошлых ошибок.',
+					'No related events in the available Kubernetes API response. This does not rule out past errors.'
+				)}
 			</div>
 		</div>
 	{:else if isPodView}
-		<ul class="pod-events-list" aria-label="События Pod">
+		<ul class="pod-events-list" aria-label={tr(loc, 'События Pod', 'Pod events')}>
 			{#each events as ev (ev.metadata.uid || ev.metadata.name)}
 				{@const evType = (ev as any).type || 'Normal'}
 				{@const isWarn = evType === 'Warning'}
@@ -176,30 +189,30 @@
 							<span class="pod-event-source">{eventSource(ev)}</span>
 							{#if repeatCount !== null}
 								<span class="pod-event-sep" aria-hidden="true">·</span>
-								<span class="pod-event-count tabular-num" title={`Повторов: ${repeatCount}`}>×{repeatCount}</span>
+								<span class="pod-event-count tabular-num" title={tr(loc, `Повторов: ${repeatCount}`, `Count: ${repeatCount}`)}>×{repeatCount}</span>
 							{/if}
 						</div>
 					</div>
 					<div class="pod-event-body">
 						<p class="pod-event-message">{(ev as any).message || '—'}</p>
 						{#if container && onOpenLogs}
-							{@const availability = currentLogAvailability(resource, container)}
-							{@const prevAvailability = previousLogAvailability(resource, container)}
+							{@const availability = currentLogAvailability(resource, container, loc)}
+							{@const prevAvailability = previousLogAvailability(resource, container, loc)}
 							<div class="pod-event-actions">
 								<button
 									type="button"
 									class="hdr-btn"
 									disabled={!availability.available}
-									title={availability.reason || `Текущие логи ${container}`}
+									title={availability.reason || tr(loc, `Текущие логи ${container}`, `Current logs ${container}`)}
 									onclick={() => onOpenLogs?.(container)}
-								>Логи: {container}</button>
+								>{tr(loc, 'Логи', 'Logs')}: {container}</button>
 								{#if prevAvailability.available}
 									<button
 										type="button"
 										class="hdr-btn"
-										title={`Предыдущие логи ${container}: ${prevAvailability.reason}`}
+										title={tr(loc, `Предыдущие логи ${container}: ${prevAvailability.reason}`, `Previous logs ${container}: ${prevAvailability.reason}`)}
 										onclick={() => onOpenLogs?.(container, 'previous')}
-									>Предыдущие логи: {container}</button>
+									>{tr(loc, 'Предыдущие логи', 'Previous logs')}: {container}</button>
 								{/if}
 							</div>
 						{/if}
@@ -212,11 +225,11 @@
 			<table class="res-table">
 				<thead>
 					<tr>
-						<th style="width: 80px;">Type</th>
-						<th style="width: 140px;">Reason</th>
-						<th style="width: 90px;">Age</th>
-						<th style="width: 130px;">From</th>
-						<th>Message</th>
+						<th style="width: 80px;">{tr(loc, 'Тип', 'Type')}</th>
+						<th style="width: 140px;">{tr(loc, 'Причина', 'Reason')}</th>
+						<th style="width: 90px;">{tr(loc, 'Возраст', 'Age')}</th>
+						<th style="width: 130px;">{tr(loc, 'Источник', 'Source')}</th>
+						<th>{tr(loc, 'Сообщение', 'Message')}</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -239,12 +252,12 @@
 							<td style="white-space: normal; line-height: 1.4; color: var(--text-bright);">
 								{(ev as any).message || '—'}
 								{#if container && onOpenLogs}
-									{@const availability = currentLogAvailability(resource, container)}
-									{@const prevAvailability = previousLogAvailability(resource, container)}
+									{@const availability = currentLogAvailability(resource, container, loc)}
+									{@const prevAvailability = previousLogAvailability(resource, container, loc)}
 									<div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
-										<button type="button" class="hdr-btn" disabled={!availability.available} title={availability.reason || `Текущие логи ${container}`} onclick={() => onOpenLogs?.(container)}>Логи: {container}</button>
+										<button type="button" class="hdr-btn" disabled={!availability.available} title={availability.reason || tr(loc, `Текущие логи ${container}`, `Current logs ${container}`)} onclick={() => onOpenLogs?.(container)}>{tr(loc, 'Логи', 'Logs')}: {container}</button>
 										{#if prevAvailability.available}
-											<button type="button" class="hdr-btn" title={`Предыдущие логи ${container}: ${prevAvailability.reason}`} onclick={() => onOpenLogs?.(container, 'previous')}>Предыдущие логи: {container}</button>
+											<button type="button" class="hdr-btn" title={tr(loc, `Предыдущие логи ${container}: ${prevAvailability.reason}`, `Previous logs ${container}: ${prevAvailability.reason}`)} onclick={() => onOpenLogs?.(container, 'previous')}>{tr(loc, 'Предыдущие логи', 'Previous logs')}: {container}</button>
 										{/if}
 									</div>
 								{/if}

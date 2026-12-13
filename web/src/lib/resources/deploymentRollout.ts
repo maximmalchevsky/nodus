@@ -1,4 +1,6 @@
+import { get } from 'svelte/store';
 import type { RawResource } from '../api/types';
+import { localeStore, pluralizeLocale, tr, type AppLocale } from '../i18n';
 import {
 	buildRelatedPodView,
 	fetchBoundedNamespaceResources,
@@ -233,13 +235,14 @@ function conditionTone(type: string, status: string): RolloutConditionView['tone
 function collectConditions(
 	kind: 'Deployment' | 'ReplicaSet',
 	res: RawResource,
-	path: string | null
+	path: string | null,
+	loc: AppLocale = get(localeStore)
 ): RolloutConditionView[] {
 	const status = fields(res.status);
 	const rawConds = Array.isArray(status.conditions) ? status.conditions : [];
 	const name = res.metadata?.name || '—';
 	const uid = res.metadata?.uid || '';
-	const uidLabel = uid || 'неизвестен';
+	const uidLabel = uid || tr(loc, 'неизвестен', 'unknown');
 
 	return rawConds.map((c) => {
 		const cf = fields(c);
@@ -325,8 +328,10 @@ export function buildDeploymentRolloutView(
 	allEvents: RawResource[] | null,
 	options?: {
 		replicaSetsTruncated?: boolean;
+		locale?: AppLocale;
 	}
 ): DeploymentRolloutView {
+	const loc = options?.locale ?? get(localeStore);
 	const namespace = deployment.metadata?.namespace || '';
 	const deploymentName = deployment.metadata?.name || '—';
 	const deploymentUid = deployment.metadata?.uid || '';
@@ -342,19 +347,35 @@ export function buildDeploymentRolloutView(
 	if (generation !== null && observedGeneration !== null) {
 		if (observedGeneration < generation) {
 			generationStatus = 'stale';
-			generationNote = `Наблюдаемое поколение (observedGeneration: ${observedGeneration}) отстаёт от generation (${generation}). Статус и условия могут отражать предыдущую ревизию.`;
+			generationNote = tr(
+				loc,
+				`Наблюдаемое поколение (observedGeneration: ${observedGeneration}) отстаёт от generation (${generation}). Статус и условия могут отражать предыдущую ревизию.`,
+				`Observed generation (observedGeneration: ${observedGeneration}) lags behind generation (${generation}). Status and conditions may reflect the previous revision.`
+			);
 		} else if (observedGeneration === generation) {
 			generationStatus = 'current';
 		} else {
 			generationStatus = 'unknown';
-			generationNote = `observedGeneration (${observedGeneration}) больше metadata.generation (${generation}).`;
+			generationNote = tr(
+				loc,
+				`observedGeneration (${observedGeneration}) больше metadata.generation (${generation}).`,
+				`observedGeneration (${observedGeneration}) is greater than metadata.generation (${generation}).`
+			);
 		}
 	} else if (generation !== null && observedGeneration === null) {
 		generationStatus = 'unconfirmed';
-		generationNote = `Указано generation (${generation}), но status.observedGeneration не сообщено.`;
+		generationNote = tr(
+			loc,
+			`Указано generation (${generation}), но status.observedGeneration не сообщено.`,
+			`generation (${generation}) is set, but status.observedGeneration is not reported.`
+		);
 	} else {
 		generationStatus = 'unknown';
-		generationNote = 'Поля generation и/или observedGeneration не сообщены в данных Deployment.';
+		generationNote = tr(
+			loc,
+			'Поля generation и/или observedGeneration не сообщены в данных Deployment.',
+			'generation and/or observedGeneration fields are missing in Deployment status.'
+		);
 	}
 
 	const hasStatusObj = Object.keys(deployStatus).length > 0 && typeof deployStatus.replicas === 'number';
@@ -452,7 +473,7 @@ export function buildDeploymentRolloutView(
 					: null;
 
 		const rawPods = uid ? (podsByRsUid.get(uid) ?? []) : [];
-		const pods = rawPods.map((pod) => buildRelatedPodView(clusterId, pod));
+		const pods = rawPods.map((pod) => buildRelatedPodView(clusterId, pod, loc));
 		pods.sort((a, b) => a.severityRank - b.severityRank || a.name.localeCompare(b.name));
 
 		return {
@@ -491,42 +512,85 @@ export function buildDeploymentRolloutView(
 	let currentReplicaSetReason = '';
 
 	if (options?.replicaSetsTruncated) {
-		currentReplicaSetReason =
-			'Список ReplicaSets загружен частично — однозначность текущей ReplicaSet не подтверждена.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Список ReplicaSets загружен частично — однозначность текущей ReplicaSet не подтверждена.',
+			'ReplicaSets list is truncated — uniqueness of the current ReplicaSet cannot be confirmed.'
+		);
 	} else if (generationStatus === 'stale') {
-		currentReplicaSetReason =
-			'Не определена: observedGeneration отстаёт от generation, контроллер ещё не подтвердил обновление ReplicaSet.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Не определена: observedGeneration отстаёт от generation, контроллер ещё не подтвердил обновление ReplicaSet.',
+			'Unknown: observedGeneration lags behind generation, controller has not yet confirmed the ReplicaSet update.'
+		);
 	} else if (generationStatus === 'unconfirmed') {
-		currentReplicaSetReason =
-			'Не определена: отсутствует observedGeneration для проверки актуальности ReplicaSet.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Не определена: отсутствует observedGeneration для проверки актуальности ReplicaSet.',
+			'Unknown: observedGeneration is missing to verify ReplicaSet currency.'
+		);
 	} else if (evaluated.length === 0) {
-		currentReplicaSetReason = 'Связанные ReplicaSets не найдены.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Связанные ReplicaSets не найдены.',
+			'No owned ReplicaSets found.'
+		);
 	} else if (!deployRev.valid || !deployTemplate.verifiable) {
 		currentReplicaSetReason = !deployRev.valid
-			? 'Не определена: у Deployment отсутствует валидная аннотация deployment.kubernetes.io/revision.'
-			: 'Не определена: у Deployment отсутствует проверяемый spec.template.';
+			? tr(
+				loc,
+				'Не определена: у Deployment отсутствует валидная аннотация deployment.kubernetes.io/revision.',
+				'Unknown: Deployment is missing a valid deployment.kubernetes.io/revision annotation.'
+			)
+			: tr(
+				loc,
+				'Не определена: у Deployment отсутствует проверяемый spec.template.',
+				'Unknown: Deployment is missing a verifiable spec.template.'
+			);
 	} else if (strictMatches.length > 1) {
-		currentReplicaSetReason =
-			'Конфликт/неоднозначность: несколько ReplicaSets совпадают по ревизии и шаблону Deployment.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Конфликт/неоднозначность: несколько ReplicaSets совпадают по ревизии и шаблону Deployment.',
+			'Conflict/ambiguity: multiple ReplicaSets match both Deployment revision and template.'
+		);
 	} else if (sameRevisionMatches.some((c) => c.templateMatch === 'mismatch')) {
-		currentReplicaSetReason =
-			'Конфликт: ReplicaSet с текущей аннотацией ревизии имеет отличающийся spec.template.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Конфликт: ReplicaSet с текущей аннотацией ревизии имеет отличающийся spec.template.',
+			'Conflict: ReplicaSet with the current revision annotation has a different spec.template.'
+		);
 	} else if (sameRevisionMatches.length > 1) {
-		currentReplicaSetReason =
-			'Конфликт: несколько ReplicaSets имеют одинаковую аннотацию ревизии Deployment.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Конфликт: несколько ReplicaSets имеют одинаковую аннотацию ревизии Deployment.',
+			'Conflict: multiple ReplicaSets share the same Deployment revision annotation.'
+		);
 	} else if (strictMatches.length === 1 && sameTemplateMatches.length > 1) {
-		currentReplicaSetReason =
-			'Неоднозначность: несколько ReplicaSets имеют идентичный проверяемый шаблон.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Неоднозначность: несколько ReplicaSets имеют идентичный проверяемый шаблон.',
+			'Ambiguity: multiple ReplicaSets have an identical verifiable spec.template.'
+		);
 	} else if (strictMatches.length === 1) {
 		currentReplicaSetStatus = 'identified';
 		currentReplicaSetUid = strictMatches[0].uid;
-		currentReplicaSetReason = `Подтверждена по ревизии ${deployRev.raw} и точному совпадению spec.template.`;
+		currentReplicaSetReason = tr(
+			loc,
+			`Подтверждена по ревизии ${deployRev.raw} и точному совпадению spec.template.`,
+			`Confirmed by revision ${deployRev.raw} and exact spec.template match.`
+		);
 	} else if (sameRevisionMatches.some((c) => c.templateMatch === 'unknown')) {
-		currentReplicaSetReason =
-			'Не определена: у ReplicaSet с совпадающей ревизией отсутствует проверяемый spec.template.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Не определена: у ReplicaSet с совпадающей ревизией отсутствует проверяемый spec.template.',
+			'Unknown: ReplicaSet matching the revision is missing a verifiable spec.template.'
+		);
 	} else {
-		currentReplicaSetReason =
-			'Не определена: нет ReplicaSet, совпадающей одновременно по ревизии Deployment и spec.template.';
+		currentReplicaSetReason = tr(
+			loc,
+			'Не определена: нет ReplicaSet, совпадающей одновременно по ревизии Deployment и spec.template.',
+			'Unknown: no ReplicaSet matches both Deployment revision and spec.template.'
+		);
 	}
 
 	const replicaSets: RolloutReplicaSetView[] = evaluated.map((c) => {
@@ -540,18 +604,18 @@ export function buildDeploymentRolloutView(
 		let roleLabel: string;
 		if (currentReplicaSetStatus === 'identified' && c.uid === currentReplicaSetUid) {
 			role = 'current';
-			roleLabel = 'Текущая';
+			roleLabel = tr(loc, 'Текущая', 'Current');
 		} else if (isActive) {
 			if (currentReplicaSetStatus === 'identified') {
 				role = 'old-active';
-				roleLabel = 'Старая активная';
+				roleLabel = tr(loc, 'Старая активная', 'Old active');
 			} else {
 				role = 'active-unknown';
-				roleLabel = 'Активная (текущая не подтверждена)';
+				roleLabel = tr(loc, 'Активная (текущая не подтверждена)', 'Active (current unconfirmed)');
 			}
 		} else {
 			role = 'inactive';
-			roleLabel = 'Неактивная (0 реплик)';
+			roleLabel = tr(loc, 'Неактивная (0 реплик)', 'Inactive (0 replicas)');
 		}
 
 		let readyClass = 'status-muted';
@@ -628,10 +692,10 @@ export function buildDeploymentRolloutView(
 		namespace
 	);
 	const conditions: RolloutConditionView[] = [
-		...collectConditions('Deployment', deployment, deployPath)
+		...collectConditions('Deployment', deployment, deployPath, loc)
 	];
 	for (const c of evaluated) {
-		conditions.push(...collectConditions('ReplicaSet', c.rs, c.rsPath));
+		conditions.push(...collectConditions('ReplicaSet', c.rs, c.rsPath, loc));
 	}
 
 	// Events: strictly scoped by hierarchy UID (UID-less events excluded)
@@ -758,20 +822,25 @@ export function buildDeploymentRolloutView(
 export async function loadDeploymentRollout(
 	clusterId: string,
 	deployment: RawResource,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	loc: AppLocale = get(localeStore)
 ): Promise<DeploymentRolloutLoadResult> {
 	const namespace = deployment.metadata?.namespace || '';
 	const deploymentUid = deployment.metadata?.uid || '';
 
 	if (!clusterId || !namespace || !deploymentUid) {
-		const emptyView = buildDeploymentRolloutView(clusterId, deployment, [], null, null);
+		const emptyView = buildDeploymentRolloutView(clusterId, deployment, [], null, null, { locale: loc });
 		return {
 			fetchedAt: new Date().toISOString(),
 			view: emptyView,
 			replicaSetsTruncated: false,
 			replicaSetsError: {
 				forbidden: false,
-				message: 'Недостаточно идентификаторов Deployment (namespace/UID) для построения rollout.'
+				message: tr(
+					loc,
+					'Недостаточно идентификаторов Deployment (namespace/UID) для построения rollout.',
+					'Insufficient Deployment identifiers (namespace/UID) to build rollout view.'
+				)
 			},
 			podsAvailable: false,
 			podsTruncated: false,
@@ -781,9 +850,9 @@ export async function loadDeploymentRollout(
 	}
 
 	const [rsSettled, podsSettled, eventsSettled] = await Promise.allSettled([
-		fetchBoundedNamespaceResources(clusterId, 'replicasets', namespace, signal),
-		fetchBoundedNamespaceResources(clusterId, 'pods', namespace, signal),
-		fetchBoundedNamespaceResources(clusterId, 'events', namespace, signal)
+		fetchBoundedNamespaceResources(clusterId, 'replicasets', namespace, signal, loc),
+		fetchBoundedNamespaceResources(clusterId, 'pods', namespace, signal, loc),
+		fetchBoundedNamespaceResources(clusterId, 'events', namespace, signal, loc)
 	]);
 
 	if (signal?.aborted) {
@@ -798,7 +867,7 @@ export async function loadDeploymentRollout(
 		rsData = rsSettled.value;
 	} else {
 		if ((rsSettled.reason as any)?.name === 'AbortError') throw rsSettled.reason;
-		replicaSetsError = formatRelationError(rsSettled.reason, 'ReplicaSets');
+		replicaSetsError = formatRelationError(rsSettled.reason, 'ReplicaSets', loc);
 	}
 
 	let podsData: BoundedResourceResult | null = null;
@@ -807,7 +876,7 @@ export async function loadDeploymentRollout(
 		podsData = podsSettled.value;
 	} else {
 		if ((podsSettled.reason as any)?.name === 'AbortError') throw podsSettled.reason;
-		podsError = formatRelationError(podsSettled.reason, 'Pods');
+		podsError = formatRelationError(podsSettled.reason, 'Pods', loc);
 	}
 
 	let eventsData: BoundedResourceResult | null = null;
@@ -816,7 +885,7 @@ export async function loadDeploymentRollout(
 		eventsData = eventsSettled.value;
 	} else {
 		if ((eventsSettled.reason as any)?.name === 'AbortError') throw eventsSettled.reason;
-		eventsError = formatRelationError(eventsSettled.reason, 'Events');
+		eventsError = formatRelationError(eventsSettled.reason, 'Events', loc);
 	}
 
 	const view = buildDeploymentRolloutView(
@@ -825,7 +894,7 @@ export async function loadDeploymentRollout(
 		rsData ? rsData.items : [],
 		podsData ? podsData.items : null,
 		eventsData ? eventsData.items : null,
-		{ replicaSetsTruncated: rsData?.truncated }
+		{ replicaSetsTruncated: rsData?.truncated, locale: loc }
 	);
 
 	return {

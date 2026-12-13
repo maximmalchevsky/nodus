@@ -264,7 +264,7 @@ describe('Deployment Logs Tab (9.2)', () => {
 		const pauseBtn = target.querySelector<HTMLButtonElement>('button[aria-label="Приостановить отображение"]')!;
 		pauseBtn.click();
 		await settle();
-		expect(target.textContent).toContain('PAUSED');
+		expect(target.textContent).toContain('ПАУЗА');
 		logSubs[0].config.onLines({ lines: ['2026-12-05T10:00:02Z alpha buffered while paused'] });
 		await settle();
 		expect(target.querySelectorAll('.log-row-railway')).toHaveLength(2);

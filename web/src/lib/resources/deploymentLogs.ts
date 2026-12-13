@@ -1,4 +1,6 @@
+import { get } from 'svelte/store';
 import type { RawResource } from '../api/types';
+import { localeStore, tr, type AppLocale } from '../i18n';
 import {
 	fetchBoundedNamespaceResources,
 	findOwnedHierarchy,
@@ -88,49 +90,78 @@ export function makeLogSourceKey(podUid: string, container: string): string {
 	return `${podUid}:${container}`;
 }
 
-export function formatLogStreamError(err: unknown): string {
+export function formatLogStreamError(err: unknown, loc: AppLocale = get(localeStore)): string {
 	const detail = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
 	const code = typeof detail?.code === 'string' ? detail.code : '';
 	const rawMessage = typeof detail?.message === 'string' ? detail.message : '';
 
 	if (code === 'LIMIT_EXCEEDED') {
-		return `Достигнут лимит подписок WebSocket (${SERVER_MAX_WS_SUBSCRIPTIONS} на сессию). Отключите один из источников.`;
+		return tr(
+			loc,
+			`Достигнут лимит подписок WebSocket (${SERVER_MAX_WS_SUBSCRIPTIONS} на сессию). Отключите один из источников.`,
+			`WebSocket subscription limit reached (${SERVER_MAX_WS_SUBSCRIPTIONS} per session). Disconnect one of the sources.`
+		);
 	}
 	if (code === 'FORBIDDEN') {
-		return 'Недостаточно прав (403 Forbidden) для чтения логов этого контейнера.';
+		return tr(
+			loc,
+			'Недостаточно прав (403 Forbidden) для чтения логов этого контейнера.',
+			'Insufficient permissions (403 Forbidden) to read logs for this container.'
+		);
 	}
 	if (code === 'UNAUTHORIZED') {
-		return 'Сессия Nodus не подтверждена (401).';
+		return tr(loc, 'Сессия Nodus не подтверждена (401).', 'Nodus session is not authenticated (401).');
 	}
 	if (code === 'NOT_FOUND') {
 		if (rawMessage.toLowerCase().includes('uid mismatch')) {
-			return 'UID Pod изменился (объект пересоздан с тем же именем) — поток остановлен.';
+			return tr(
+				loc,
+				'UID Pod изменился (объект пересоздан с тем же именем) — поток остановлен.',
+				'Pod UID changed (resource was recreated with the same name) — stream stopped.'
+			);
 		}
-		return 'Pod или контейнер не найден в кластере.';
+		return tr(loc, 'Pod или контейнер не найден в кластере.', 'Pod or container was not found in the cluster.');
 	}
 	if (code === 'INVALID_REQUEST') {
 		if (rawMessage.toLowerCase().includes('waiting') || rawMessage.toLowerCase().includes('pending')) {
-			return 'Контейнер не запущен — текущий поток логов недоступен.';
+			return tr(
+				loc,
+				'Контейнер не запущен — текущий поток логов недоступен.',
+				'Container is not running — live log stream is unavailable.'
+			);
 		}
-		return 'Некорректные параметры подписки на логи.';
+		return tr(loc, 'Некорректные параметры подписки на логи.', 'Invalid log subscription parameters.');
 	}
 	if (code === 'TLS_ERROR') {
-		return 'Ошибка TLS-соединения с кластером при чтении логов.';
+		return tr(
+			loc,
+			'Ошибка TLS-соединения с кластером при чтении логов.',
+			'TLS connection error with the cluster while reading logs.'
+		);
 	}
 	if (code === 'UNREACHABLE') {
-		return 'Кластер недоступен при подключении к потоку логов.';
+		return tr(
+			loc,
+			'Кластер недоступен при подключении к потоку логов.',
+			'Cluster is unreachable while connecting to log stream.'
+		);
 	}
 	if (code === 'INTERNAL') {
-		return 'Внутренняя ошибка сервера при чтении потока логов.';
+		return tr(
+			loc,
+			'Внутренняя ошибка сервера при чтении потока логов.',
+			'Internal server error while reading log stream.'
+		);
 	}
-	return 'Ошибка потока логов.';
+	return tr(loc, 'Ошибка потока логов.', 'Log stream error.');
 }
 
 export function buildDeploymentLogCandidates(
 	clusterId: string,
 	deployment: RawResource,
 	allReplicaSets: RawResource[],
-	allPods: RawResource[] | null
+	allPods: RawResource[] | null,
+	loc: AppLocale = get(localeStore)
 ): { candidates: DeploymentLogCandidate[]; replicaSetsCount: number } {
 	const namespace = deployment.metadata?.namespace || '';
 	const { ownedReplicaSets, podsByRsUid } = findOwnedHierarchy(
@@ -174,12 +205,12 @@ export function buildDeploymentLogCandidates(
 			const containers = getPodContainers(pod);
 
 			for (const c of containers) {
-				const curr = currentLogAvailability(pod, c.name);
-				const prev = previousLogAvailability(pod, c.name);
+				const curr = currentLogAvailability(pod, c.name, loc);
+				const prev = previousLogAvailability(pod, c.name, loc);
 				const hasUid = podUid.length > 0;
 				const canStream = hasUid && curr.available;
 				const unavailableReason = !hasUid
-					? 'У Pod отсутствует UID — подписка на поток невозможна.'
+					? tr(loc, 'У Pod отсутствует UID — подписка на поток невозможна.', 'Pod has no UID — cannot subscribe to stream.')
 					: curr.available
 						? undefined
 						: curr.reason;
@@ -217,7 +248,8 @@ export function buildDeploymentLogCandidates(
 export async function loadDeploymentLogSources(
 	clusterId: string,
 	deployment: RawResource,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	loc: AppLocale = get(localeStore)
 ): Promise<DeploymentLogSourcesResult> {
 	const namespace = deployment.metadata?.namespace || '';
 	const deploymentUid = deployment.metadata?.uid || '';
@@ -232,7 +264,11 @@ export async function loadDeploymentLogSources(
 			replicaSetsTruncated: false,
 			replicaSetsError: {
 				forbidden: false,
-				message: 'Недостаточно идентификаторов Deployment (namespace/UID) для выбора источников логов.'
+				message: tr(
+					loc,
+					'Недостаточно идентификаторов Deployment (namespace/UID) для выбора источников логов.',
+					'Insufficient Deployment identifiers (namespace/UID) to select log sources.'
+				)
 			},
 			podsAvailable: false,
 			podsTruncated: false
@@ -240,8 +276,8 @@ export async function loadDeploymentLogSources(
 	}
 
 	const [rsSettled, podsSettled] = await Promise.allSettled([
-		fetchBoundedNamespaceResources(clusterId, 'replicasets', namespace, signal),
-		fetchBoundedNamespaceResources(clusterId, 'pods', namespace, signal)
+		fetchBoundedNamespaceResources(clusterId, 'replicasets', namespace, signal, loc),
+		fetchBoundedNamespaceResources(clusterId, 'pods', namespace, signal, loc)
 	]);
 
 	if (signal?.aborted) {
@@ -256,7 +292,7 @@ export async function loadDeploymentLogSources(
 		}
 		const podsError =
 			podsSettled.status === 'rejected' && (podsSettled.reason as any)?.name !== 'AbortError'
-				? formatRelationError(podsSettled.reason, 'Pods')
+				? formatRelationError(podsSettled.reason, 'Pods', loc)
 				: undefined;
 		return {
 			namespace,
@@ -265,7 +301,7 @@ export async function loadDeploymentLogSources(
 			candidates: [],
 			replicaSetsCount: 0,
 			replicaSetsTruncated: false,
-			replicaSetsError: formatRelationError(rsSettled.reason, 'ReplicaSets'),
+			replicaSetsError: formatRelationError(rsSettled.reason, 'ReplicaSets', loc),
 			podsAvailable: false,
 			podsTruncated: false,
 			podsError
@@ -282,14 +318,15 @@ export async function loadDeploymentLogSources(
 		if ((podsSettled.reason as any)?.name === 'AbortError') {
 			throw podsSettled.reason;
 		}
-		podsError = formatRelationError(podsSettled.reason, 'Pods');
+		podsError = formatRelationError(podsSettled.reason, 'Pods', loc);
 	}
 
 	const { candidates, replicaSetsCount } = buildDeploymentLogCandidates(
 		clusterId,
 		deployment,
 		rsData.items,
-		podsData ? podsData.items : null
+		podsData ? podsData.items : null,
+		loc
 	);
 
 	return {

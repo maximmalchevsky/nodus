@@ -82,6 +82,10 @@ export class WebSocketManager {
 		return this.lastStatus;
 	}
 
+	public getActiveSubscriptionCount(): number {
+		return this.subscriptions.size;
+	}
+
 	public get isReconnecting(): boolean {
 		return this.wasConnected && this.lastStatus !== 'open';
 	}
@@ -432,6 +436,7 @@ export class WebSocketManager {
 			case 'log-end':
 				if (sub.type === 'logs') {
 					const cfg = sub.config as LogSubscriptionConfig;
+					this.subscriptions.delete(sub.id);
 					if (cfg.onEnd) {
 						cfg.onEnd(envelope.payload as LogEndPayload);
 					}
