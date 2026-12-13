@@ -1,0 +1,83 @@
+name: Security
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  source:
+    name: ${{ matrix.scanner }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        scanner: [Trivy, Semgrep]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        if: matrix.scanner == 'Trivy'
+        with:
+          version: v0.77.0
+      - name: Check dependencies, secrets and configuration
+        if: matrix.scanner == 'Trivy'
+        run: |
+          trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL \
+            --skip-dirs internal/web/assets --format sarif --output "$RUNNER_TEMP/results.sarif" .
+          jq -r '.runs[].results[]? | [.ruleId, .level, .locations[0].physicalLocation.artifactLocation.uri] | @tsv' "$RUNNER_TEMP/results.sarif"
+          jq -e '(.runs | length > 0) and all(.runs[]; (.results | length) == 0)' "$RUNNER_TEMP/results.sarif"
+
+      - name: Scan source code
+        if: matrix.scanner == 'Semgrep'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/pip" install --quiet semgrep==1.189.0
+          "$RUNNER_TEMP/semgrep/bin/semgrep" scan --config p/ci --metrics=off \
+            --disable-version-check --exclude internal/web/assets \
+            --sarif-output "$RUNNER_TEMP/results.sarif" --json-output "$RUNNER_TEMP/results.json" .
+          jq -e '(.paths.scanned | length > 0) and
+            all(.results[]; .extra.severity | IN("ERROR", "HIGH", "CRITICAL") | not)' \
+            "$RUNNER_TEMP/results.json"
+
+      - name: Publish findings to GitHub Code Scanning
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ runner.temp }}/results.sarif
+          category: ${{ matrix.scanner }}
+
+  image:
+    name: Trivy image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+      - name: Build local runtime image
+        run: docker build --tag nodus:ci .
+      - name: Check OS packages and compiled Go dependencies
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 nodus:ci
