@@ -5,535 +5,66 @@
   </picture>
 </h1>
 
-Nodus — локальная веб-консоль для инспекции и диагностики Kubernetes. Поддерживает 17 типов ресурсов, каталог API с CRD, релизы Helm, объекты GitOps (Argo CD и Flux), логи Pod и просмотр сертификатов cert-manager. По умолчанию работает в режиме чтения.
+**English** · [Русский](README.ru.md)
 
-## Возможности консоли
+**Nodus** is a local Kubernetes client for macOS and the browser. Inspect a failing Pod, check the events leading up to a restart, and read the previous container logs in one window.
 
-- **17 типов ресурсов**: Nodes, Namespaces, PersistentVolumes, Pods, Events, Services, ConfigMaps, Secrets, PersistentVolumeClaims, Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs, Ingresses, NetworkPolicies.
-- **Безопасная работа с Secrets**:
-  - В JSON списках, деталях ресурсов и watch-событиях возвращаются только имена ключей `dataKeys` и флаг `redacted: true`. Поля `data`/`stringData`, аннотации (включая `last-applied-configuration`) и `managedFields` полностью исключаются на бэкенде.
-  - В безопасной проекции Secret YAML поля `data`/`stringData`, аннотации и `managedFields` отсутствуют; имена ключей могут приводиться исключительно как комментарии.
-  - Раскрытие отдельного ключа (`reveal`) требует явного подтверждения оператора в диалоге, отправляет POST-запрос с проверкой CSRF и Origin, проверяет соответствие `UID` и `resourceVersion` (защита от устаревания с кодом 409).
-  - Раскрытые значения сохраняются исключительно в оперативной памяти компонента (TTL 30 секунд по таймеру, немедленный сброс при событии `visibilitychange` при переключении вкладки браузера, при смене объекта Secret/scope/UID/RV/кластера или закрытии вкладки инспектора). В `localStorage`/`sessionStorage` секреты никогда не записываются.
-- **Инспекция и логи**: инспектор с вкладками Details, YAML, Events, Logs (для Pod). Потоковые логи работают для текущего выбранного контейнера Pod с кольцевым буфером, фильтрацией, защитой от паразитных переподписок и индикацией разрывов/EOF.
-- **Фактическая диагностика Pod**: состояния контейнеров и init-контейнеров, conditions, waiting reasons, exit code и явный OOMKilled с источниками полей. Последнее завершение показано отдельно от текущего состояния. Переходы ведут к связанным Events и текущим логам точного контейнера; отсутствующие причины не угадываются. [Локальная приёмка этапа](docs/pod-diagnostics-check.md).
-- **Deployment** — карта ReplicaSets и Pods, вкладка rollout с готовностью и источниками задержек, объединённые текущие логи до четырёх выбранных Pod/контейнеров с поиском и паузой. Карточка Ingress ведёт к объявленному Service, а карточка Service показывает выбранные Pods и их состояния по данным EndpointSlice. [Техническая приёмка MVP](docs/mvp-technical-acceptance.md)
-- **Каталог API** показывает обнаруженные типы с учётом Kubernetes RBAC. Таблица использует колонки Kubernetes или метаданные. Полный объект открывается во вкладке YAML. [Результаты локальной проверки](docs/api-discovery-check.md).
-- **Пользовательские ресурсы** сгруппированы по API-группам. Типы можно добавить в избранное. В определении CRD доступны версии, схема OpenAPI и переход к экземплярам. В карточке экземпляра видны статус, условия и владельцы, если их вернул Kubernetes.
-- **Изменения экземпляров CRD** доступны при запуске с `--enable-resource-actions`. Для создания есть форма простых полей `spec` и YAML, для редактирования — YAML. Нужны права на чтение определения и соответствующую операцию с экземпляром. Nodus отправляет предварительный запрос с `dryRun=All`. Для сохранения требуется подтверждение, для удаления дополнительно вводится имя. Изменения могут запустить действия контроллеров. Сами определения CRD доступны только для чтения.
-- **Helm** показывает релизы, версии чартов и историю по namespace. В карточке ревизии можно открыть переданные пользователем Values или сохранённый манифест и сравнить две ревизии (с явным подтверждением раскрытия). Установка из локального `.tgz`, обновление, откат и удаление включаются отдельно.
-- **GitOps** показывает `Application` (Argo CD), а также `Kustomization`, `HelmRelease` и `GitRepository` (Flux) с фильтрами по провайдеру и состоянию. Управляющие запросы включаются отдельно.
-- **Общие логи**. В списке Pods нажмите «Логи нескольких Pods», отметьте до четырёх подов и выберите «Смотреть логи». Можно выбрать контейнеры, поставить поток на паузу и искать по строкам. Строки идут в порядке получения.
-- **Сравнение YAML**. В инспекторе откройте YAML → «Сравнить» и выберите второй ресурс того же типа. Можно сменить namespace в пределах кластера. Для Secrets и универсального каталога API сравнение отключено.
-- **Навигация**. Селектор кластера сохраняет раздел, сбрасывая конкретный объект и фильтры. Палитра команд показывает недавние ресурсы текущего кластера и быстрые действия для выбранного Pod.
-- **События и метрики**. В Events можно сгруппировать повторы и найти сообщение, причину или объект. Инспектор показывает графики CPU и памяти после двух замеров. История хранится в памяти открытого инспектора до 15 минут.
-- По умолчанию изменения ресурсов, port-forward, терминал, история метрик из Prometheus и поиск по логам в Loki выключены. Внешняя история метрик подключается флагом `--prometheus-service`, поиск по внешнему архиву логов — флагом `--loki-service`, локальный архив метрик и логов не ведётся.
+[Download for Mac](https://github.com/maximmalchevsky/nodus/releases/latest) · [Run the web console](#web-console) · [Documentation](#documentation) · [Contribute](CONTRIBUTING.md)
 
-## Нативный клиент для macOS
+## Choose a client
 
-[Скачать Nodus для macOS](https://github.com/maximmalchevsky/nodus/releases/latest) · [Сборки GitHub Actions](https://github.com/maximmalchevsky/nodus/actions/workflows/macos.yml)
-
-Для Mac с Apple Silicon (arm64) скачайте DMG с окончанием `arm64.dmg`. Сверьте результат `shasum -a 256 <файл.dmg>` с опубликованным `SHA256SUMS`. Откройте образ и перенесите `Nodus.app` в «Программы». Сборка использует локальную подпись ad hoc без Developer ID и нотариализации Apple. macOS может заблокировать первый запуск.
-
-В `macos/` находится клиент на SwiftUI и AppKit для macOS 14 и новее. Он работает только в режиме чтения без локального веб-сервера и показывает все 17 типов ресурсов Kubernetes из веб-консоли: `Pods` (включая состояние и логи контейнеров), `Deployments`, `ReplicaSets`, `StatefulSets`, `DaemonSets`, `Jobs`, `CronJobs`, `Nodes`, `Namespaces`, `Events`, `Services`, `Ingresses`, `NetworkPolicies`, `ConfigMaps`, `Secrets`, `PersistentVolumeClaims` и `PersistentVolumes`.
-
-Для разработки нужны Go из `go.mod` и Apple Command Line Tools со Swift 6. Из корня репозитория в терминале GoLand выполните `make -C macos run`. Команда собирает и открывает `macos/dist/Nodus.app` с локальной подписью. Для работы в Xcode откройте `macos/Package.swift`. Запускайте собранный пакет приложения, поскольку команда `swift run` сама не встраивает Go-процесс.
-
-- **Проверки.** `make -C macos test` собирает приложение, проверяет подпись, запускает тесты Go и Swift и поднимает временный тестовый API Kubernetes на loopback. Личный kubeconfig не требуется.
-- **Подключение и восстановление.** Нажмите ⌘O, выберите доверенный kubeconfig до 2 МиБ и проверьте адрес сервера и контекст. Нужен HTTPS с проверкой сертификата и встроенным токеном или клиентским сертификатом с ключом. Внешние команды авторизации и ссылки на файлы не поддерживаются. При подключении первый запрос списка выполняется сразу; при кратковременных сетевых сбоях на старте клиент делает ограниченное число автоматических повторов с короткой отменяемой задержкой (в пределах первых 5 секунд). Ошибки авторизации, TLS, конфигурации и прав доступа не повторяются.
-- **Выбор namespace.** До подключения можно явно загрузить доступные namespace для выбранного контекста или ввести имя вручную. После подключения список namespace загружается один раз независимо от загрузки ресурсов (отдельным запросом обнаружения, не зависящим от раздела `Namespaces`), поддерживает поиск и ручной ввод. При отказе RBAC или недоступности списка показывается пометка о неполных/недоступных данных и в качестве резерва используются namespace из загруженных namespaced-ресурсов.
-- **Просмотр и безопасность.** Выбранный `namespace` сохраняется между переключениями разделов, а ресурсы уровня кластера (`Nodes`, `Namespaces`, `PersistentVolumes`) его игнорируют. Для `ConfigMaps` и `Secrets` в списках возвращаются только имена ключей (`dataKeys`) без значений, а для `Secrets` — без чувствительных аннотаций. В инспекторе доступны ленивая загрузка read-only YAML (с санированием `Secrets` и ограничением 2 МиБ, иначе ошибка `tooLarge`) и связанных `Events` по реальному `UID` выбранного объекта без записи, экспорта и автоматических запросов при выборе; объекты без `UID` для этих запросов отклоняются. Для `Pods` также доступны фактическая диагностика (`podDiagnostics`: состояния контейнеров и init-контейнеров, `lastTermination`, `conditions`, причины вроде `CrashLoopBackOff` и `OOMKilled`) и просмотр текущих или предыдущих логов выбранного контейнера (`logs` / `previousLogs`, при отсутствии предыдущего запуска возвращается `previousLogsMissing`). ⌘F ищет по загруженному списку текущего ресурса (инспектор не показывает отфильтрованные объекты), ⌘R обновляет текущий список, ⌥⌘I открывает инспектор. Списки возвращаются с признаком усечения (для `Pods`, `Deployments`, `Nodes` и обнаружения namespace — ограничение 2000 элементов). Для Pod во вкладке логов можно выбрать контейнер и вручную обновить последние 200 строк в пределах 1 МиБ.
-- **Данные.** Окно хранит содержимое kubeconfig в памяти до отключения или закрытия. Для каждого запроса клиент запускает встроенный `nodus-mac-helper` и передаёт данные через стандартные потоки процесса. Клиент не импортирует файл в хранилище веб-консоли.
-
-## Требования к разработке и сборке из исходников
-
-- **Go**: 1.26.1 (строго по `go.mod`)
-- **Node.js**: >=22.17 (по требованию `engines` в `@sveltejs/kit` при `engine-strict=true`)
-- **Docker** использует многоэтапную сборку. Версии и дайджесты базовых образов закреплены в [Dockerfile](Dockerfile).
-- **sqlc**: v1.31+ (опционально, требуется только для изменения SQL-схемы; сгенерированный код включен в состав исходного кода)
-
-## Быстрый старт (Native Development)
-
-### 1. Запуск тестового Kubernetes API сервера (Fixture)
-
-Для локального тестирования без подключения к реальным кластерам используется автономная фикстура:
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture
-```
-
-Команда запустит локальный HTTPS Kubernetes API сервер на loopback-интерфейсе `127.0.0.1:8444` и создаст тестовый файл конфигурации `./data/fixture/fixture-kubeconfig.yaml`.
-Внутри сгенерированного файла используется контекст **`nodus-fixture`**.
-
-### 2. Запуск приложения Nodus
-
-```bash
-go run ./cmd/nodus \
-  --listen=127.0.0.1:8080 \
-  --data-dir=./data \
-  --allowed-origins="http://localhost:5173,http://127.0.0.1:8080,http://localhost:8080" \
-  --mounts-dir=./mounts
-```
-
-Приложение доступно по адресу `http://127.0.0.1:8080`.
-
-В веб-интерфейсе загрузите сгенерированный файл `fixture-kubeconfig.yaml`, выберите контекст `nodus-fixture` и подтвердите подключение.
-
-### Терминал Pod
-
-Для локального запуска добавьте `--enable-exec` к команде выше. Nodus принимает этот флаг только при привязке к IP-адресу loopback. Откройте интерфейс с адреса самого сервера Nodus, выберите запущенный Pod, нажмите «Терминал», проверьте кластер, namespace и контейнер, выберите `/bin/sh` или `/bin/bash` и нажмите «Подключиться».
-
-Команды выполняются в контейнере с правами процесса оболочки и могут изменить данные. У Nodus нет отдельного входа для владельца. Включайте терминал только на доверенной машине и не публикуйте сервер через прокси. Нужны разрешения Kubernetes для чтения Pod и подключения к `pods/exec`, поддержка WebSocket v5 и выбранная оболочка в образе. Подключение использует [client-go remotecommand](https://pkg.go.dev/k8s.io/client-go/tools/remotecommand).
-
-Перед подключением Nodus повторно сверяет UID Pod и состояние контейнера. Терминал требует действующую сессию браузера, совпадающий Origin и CSRF-токен. Сервер допускает до четырёх одновременных сеансов по 15 минут. Закрытие окна терминала разрывает соединение. Тестовый `nodus-fixture` не запускает оболочку.
-
-### Нативный port-forward (опционально)
-
-Чтобы включить проброс, добавьте `--enable-port-forward` к нативному запуску Nodus. В карточке Pod выберите объявленный TCP-порт; в карточке Service дополнительно выберите конкретный Ready Pod. Управление доступно в разделе Port-forward. Локальный адрес всегда начинается с `127.0.0.1`; доступ к нему не требует browser session. Сессия длится не более часа и не прерывается при закрытии вкладки. Docker-режим не поддерживается. [Контракт и настройки пула](docs/port-forward-contract.md).
-
-### Работа с Helm
-
-Раздел Helm доступен в боковом меню и через палитру команд. Nodus читает записи `helm.sh/release.v1` из Secrets с меткой `owner=helm`. Для списка и истории нужны права `list` на Secrets. Если нет прав на весь кластер, выберите конкретный namespace. Хранилища Helm в ConfigMaps и SQL не поддерживаются.
-
-Список не содержит Values и манифестов. Нажмите «Показать» для выбранной ревизии, чтобы загрузить одну секцию через отдельный запрос с проверкой прав `get`, UID и resourceVersion. YAML может содержать пароли и токены. Интерфейс очищает его через 30 секунд, при смене секции или ревизии, скрытии вкладки браузера и уходе со страницы. Values содержат пользовательские параметры релиза без добавления значений по умолчанию из чарта.
-
-Для чтения утилита Helm не нужна. Чтобы разрешить установку, обновление, откат и удаление, установите Helm 4 и передайте серверу оба флага `--enable-resource-actions --helm-binary /абсолютный/путь/к/helm`. Первый флаг также разрешает другие операции изменения ресурсов в Nodus. В контейнере путь должен быть доступен внутри контейнера. Используйте доверенный исполняемый файл. Для каждого вызова Nodus создаёт временный каталог, записывает туда kubeconfig выбранного подключения с правами `0600` и удаляет каталог по завершении команды.
-
-Перед применением Nodus запускает Helm в режиме dry-run. Введите точное имя релиза и подтвердите операцию в течение двух минут. Сервер повторно сверяет текущую и выбранную ревизии (а также защиту подключения). Если Helm не подтвердил завершение, обновите историю перед повтором. Установка принимает локальный автономный архив `.tgz` (до `1 MiB` после декодирования, без зависимостей, вложенных архивов в `charts/` и внешних `$ref` в схемах) и необязательные YAML-переопределения (`valuesYaml`, до `64 KiB` UTF-8) при отсутствии существующего релиза. Обновление сверяет точную текущую ревизию и сохраняет прежние переопределения через `--reuse-values` с наложением переданных `valuesYaml`. Поддержка URL, путей на хосте и OCI/chart-репозиториев отсутствует. Откат создаёт новую ревизию. Удаление выполняется с `--keep-history`. Операции выполняются без хуков и без автоприменения.
-
-Для проверки на синтетических данных запустите `nodus-fixture` с флагом `--helm-scenarios`. Интеграционный тест запускает локальный Helm 4 с временным тестовым сервером и проверяет откат и удаление вместе с изменениями ConfigMap.
-
-```sh
-NODUS_TEST_HELM_BINARY="$(command -v helm)" go test -count=1 -run TestHelmCLIOnFixture ./internal/httpapi
-```
-
-### Работа с GitOps
-
-Раздел GitOps доступен в боковом меню и через палитру команд. Nodus читает только предпочтительные версии обнаруженных namespaced-ресурсов: `Application` (`argoproj.io`, `v1alpha1`) для Argo CD, а также `Kustomization` (`kustomize.toolkit.fluxcd.io`, `v1`/`v1beta2`), `HelmRelease` (`helm.toolkit.fluxcd.io`, `v2`/`v2beta2`/`v2beta1`) и `GitRepository` (`source.toolkit.fluxcd.io`, `v1`/`v1beta2`) для Flux. Сторонние CRD с тем же `kind` игнорируются. Обзор не включает Values, учётные данные, аннотации и произвольные сообщения контроллеров; для URL источников и серверов назначения отображаются только хост и путь.
-
-Для чтения нужны доступ к API discovery и право `list` на соответствующие ресурсы; при отсутствии прав на весь кластер выберите конкретный namespace. Неустановленные API и ресурсы без `list` в discovery пропускаются. Если discovery группы завершился ошибкой или вернул неподдерживаемую версию либо cluster-scoped ресурс, тип помечается как `DISCOVERY_FAILED`; ошибка `403` при чтении списка отмечается как `FORBIDDEN`, прочие ошибки — как `UNAVAILABLE`. Остальные доступные типы возвращаются частично с предупреждением в интерфейсе.
-
-По умолчанию раздел работает только на чтение, а запросы к конечным точкам действий возвращают `403`. Чтобы разрешить действия, запустите сервер с `--enable-resource-actions` (внешняя утилита не требуется; этот флаг также разрешает другие операции изменения ресурсов в Nodus). Для объекта дополнительно нужны права `get` и `patch`, а сам ресурс не должен удаляться (`deletionTimestamp`).
-
-Каждое действие проходит два шага: предпросмотр (`dryRun=All` со строгой валидацией merge-patch, проверкой `UID` и `resourceVersion`) и подтверждение с вводом точного имени объекта в течение двух минут. Dry run проверяет только патч Kubernetes, не результат работы контроллера. Одноразовый `previewId` привязан к сессии, экземпляру кластера и параметрам запроса; патч формируется на сервере. Если ответ на подтверждение не удалось проверить, обновите список перед повтором.
-
-- **Argo CD (`Application`)**: `refresh` выставляет `argocd.argoproj.io/refresh=normal`, если аннотация не задана. `sync` доступен только для `OutOfSync` без признака `stale` (по `observedGeneration` и `status.sync.comparedTo`), без активного `operation`, не в фазах `Running`/`Terminating`, с одним источником не-Helm типа, допустимым URL репозитория и полной SHA-ревизией (40 или 64 hex-символа). В `operation.sync` записываются зафиксированная ревизия из `status.sync.revision`, `prune: false` и `syncStrategy.hook.force: false` — хуки это не отключает: синхронизация может запускать хуки и изменять ресурсы.
-- **Flux (`Kustomization`, `HelmRelease`, `GitRepository`)**: при `spec.suspend=false` доступны `reconcile` (запись метки времени RFC3339Nano из dry run в `reconcile.fluxcd.io/requestedAt`, может развернуть изменения) и `suspend` (`spec.suspend=true`). При `spec.suspend=true` доступно только `resume` (`spec.suspend=false`, может возобновить развёртывание изменений).
-
-Для проверки на синтетических данных запустите `nodus-fixture` с флагом `--gitops-scenarios` (добавьте `--enable-resource-actions` при запуске Nodus, чтобы проверить предпросмотр и подтверждение):
-
-```sh
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --gitops-scenarios
-```
-
-Фикстура включает API discovery и 12 синтетических объектов Argo CD и Flux в `apps` и `default`; namespace `forbidden` возвращает `403` для проверки частичной выдачи. Она лишь сохраняет merge-patch и обновляет `resourceVersion` (и `generation` при изменении `spec.suspend`), но не запускает контроллеры и не меняет `status`. Ни фикстура, ни принятие запроса сервером не подтверждают реальную сверку или конвергенцию в кластере. HTTP-проверки на фикстуре:
-
-```sh
-go test -count=1 -run TestGitOps ./internal/httpapi
-```
-
-### Ручной запуск Job и откат Deployment
-
-По умолчанию обе операции выключены, а запросы к конечным точкам действий возвращают `403`. Чтобы включить их, запустите Nodus с `--enable-resource-actions` (этот же флаг разрешает другие операции изменения ресурсов в Nodus; отдельные утилиты не требуются). В интерфейсе доступны действия «Запустить Job сейчас» для CronJob и «Откатить» на вкладке rollout для Deployment.
-
-- **Права Kubernetes**: для ручного запуска Job нужны `get` на `cronjobs` и `create` на `jobs` (`batch/v1`); для отката Deployment — `get` и `patch` на `deployments`, а также `get` на `replicasets` (`apps/v1`).
-- **Ручной Job из CronJob**: создаётся новый `batch/v1 Job` из `spec.jobTemplate` с аннотацией `cronjob.kubernetes.io/instantiate=manual`; исходный CronJob не меняется. Имя `jobName` должно начинаться с `manual-` и быть корректной меткой DNS-1123 длиной до 63 символов (строчные латинские буквы, цифры и `-`). Запрос отклоняется, если CronJob удаляется, не содержит корректного расписания или контейнеров либо Job с таким именем уже существует (`409`).
-- **Откат Deployment (только шаблон Pod)**: JSONPatch заменяет исключительно `/spec/template` шаблоном выбранной ReplicaSet без метки `pod-template-hash` (реплики, селектор и прочие поля Deployment сохраняются, но в шаблоне Pod могут измениться не только образы). Deployment не должен быть на паузе (`spec.paused=false`) и удаляться; нужна корректная положительная аннотация `deployment.kubernetes.io/revision`. Выбранная ReplicaSet должна принадлежать ровно этому Deployment (один `controller` в `ownerReferences` с совпадающими `name` и `UID`), иметь более раннюю ревизию, не удаляться, совпадать по `UID`, `resourceVersion` и `revision`, и её шаблон без `pod-template-hash` должен отличаться от текущего.
-- **Предпросмотр и подтверждение**: оба действия проходят два шага — предпросмотр (`dryRun=All` с `fieldValidation=Strict` и проверкой `UID`/`resourceVersion`) и подтверждение в течение двух минут с `confirmed: true` и точным вводом имени исходного CronJob или целевого Deployment (`typedName`). Ответ предпросмотра содержит краткую текстовую сводку (`before`/`after` без чувствительных данных) и одноразовый `previewId`, привязанный к сессии, экземпляру кластера и точным параметрам запроса. Dry run проверяет только допуск запроса API-сервером, но не выполнение контроллерами.
-- **Неопределённый исход и отсутствие повторов**: Nodus не повторяет отправку автоматически при подтверждении. Если результат записи не удалось подтвердить (`502` / `OUTCOME_UNKNOWN` или ошибка соединения), обновите список Jobs или карточку Deployment перед повторной попыткой.
-
-Для проверки на синтетических данных запустите фикстуру с обоими флагами (при запуске Nodus добавьте `--enable-resource-actions`):
-
-```sh
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --acceptance-scenarios --resource-action-scenarios
-```
-
-Фикстура предоставляет CronJob `apps/backup-nightly` и Deployment `apps/web-frontend` с предыдущей ReplicaSet `apps/web-frontend-7f98d` (ревизия `1`). Запись ограничена namespace `apps` (`POST /apis/batch/v1/namespaces/apps/jobs` принимает только `manual-*` до 128 KiB, возвращает `409` при конфликте и не сохраняет объект при `dryRun=All`; `PATCH` по `apps/web-frontend` применяет JSONPatch и обновляет `resourceVersion`). Контроллеры не симулируются: Pods не создаются и `status` не пересчитывается. Локальные HTTP-тесты:
-
-```sh
-go test -count=1 -run TestWorkloadOperations ./internal/httpapi
-```
-
-### Массовое масштабирование и перезапуск (Deployments и StatefulSets)
-
-По умолчанию массовые операции выключены; они используют те же пообъектные конечные точки предпросмотра и подтверждения и включаются флагом `--enable-resource-actions` на сервере Nodus. Массовое удаление не поддерживается.
-
-- **Выбор до 10 объектов**: в списке Deployments или StatefulSets можно выбрать до 10 ресурсов и запустить масштабирование или перезапуск в фиксированном порядке отображения на момент открытия диалога.
-- **Dry run для каждого ресурса и ввод количества**: перед применением выполняется отдельный предпросмотр (`dryRun=All` с проверкой `UID`/`resourceVersion`) для каждого выбранного объекта. Для подтверждения необходимо ввести точное количество выбранных ресурсов.
-- **Последовательное неатомарное выполнение**: изменения отправляются по одному объекту без автоматических повторов и останавливаются на первой ошибке (уже выполненные шаги не откатываются). При неоднозначном исходе обновите список перед повторным запуском.
-
-Для локальной браузерной проверки добавьте `--bulk-workload-scenarios` вместе с `--resource-action-scenarios` (флаг совместим с `--acceptance-scenarios`):
-
-```sh
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --acceptance-scenarios --resource-action-scenarios --bulk-workload-scenarios
-```
-
-Фикстура добавляет в namespace `apps` два Deployment (`bulk-worker-a`, `bulk-worker-b`) и два StatefulSet (`bulk-state-a`, `bulk-state-b`) с поддержкой `GET`/`PATCH` `/scale` и JSONPatch-перезапуска (с проверкой `UID`/`resourceVersion` и несохранением при `dryRun=All`). Контроллеры не симулируются; без флага прежнее поведение фикстуры сохраняется.
-
-### История CPU и памяти из Prometheus (опционально)
-
-По умолчанию долговременная история метрик выключена (ключ `prometheus` отсутствует в `/api/v1/capabilities`). Чтобы включить её для карточек Pod и Node, передайте серверу Nodus флаг `--prometheus-service` в формате `namespace/service:port` (числовой порт `1..65535`):
-
-```bash
-go run ./cmd/nodus \
-  --listen=127.0.0.1:8080 \
-  --data-dir=./data \
-  --allowed-origins="http://localhost:5173,http://127.0.0.1:8080,http://localhost:8080" \
-  --mounts-dir=./mounts \
-  --prometheus-service=monitoring/prometheus:9090
-```
-
-- **Разрешение через API-сервер каждого кластера**: тот же локатор сервиса разрешается отдельно через прокси Kubernetes выбранного кластера (`/api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/api/v1/query_range`). Предполагается отдельный однокластерный Prometheus за указанным сервисом в каждом кластере (multi-cluster выборка не поддерживается).
-- **Права Kubernetes (только чтение)**: для каждого кластера нужны права `get` на `services/proxy` в указанном namespace (для обращения к прокси Prometheus), а также `get` на просматриваемые Pod и Node (для проверки `UID` и времени создания).
-- **Метрики и метки**: используются два фиксированных PromQL-запроса на сервере (`pod_cpu_usage_seconds_total` / `pod_memory_working_set_bytes` и `node_cpu_usage_seconds_total` / `node_memory_working_set_bytes` из kubelet `/metrics/resource` с меткой `node` при скрейпе). Браузер не передаёт PromQL или URL прокси; перевод в ядра CPU, MiB и миллисекунды Unix epoch выполняется в Go.
-- **Диапазоны и отсечка**: поддерживаются диапазоны `1h`, `6h` и `24h` (шаг `30s`, `3m`, `10m`) начиная не ранее `creationTimestamp + 5m`. Пропуски интервалов не заполняются нулями; при отсутствии одной из серий или предупреждениях возвращается `partial: true`, при пустом списке точек — состояние «нет данных».
-- **Без зависимости от metrics-server**: для исторических графиков из Prometheus `metrics-server` не требуется (он нужен только для текущих замеров и столбцов CPU/RAM).
-
-Для локальной проверки на синтетических данных запустите `nodus-fixture` с флагом `--prometheus-scenarios` (флаг совместим с `--telemetry-scenarios` и `--acceptance-scenarios`):
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --prometheus-scenarios --telemetry-scenarios
-```
-
-Фикстура отвечает только на `GET` к `/api/v1/namespaces/monitoring/services/prometheus:9090/proxy/api/v1/query_range`, выставляет `UID` и `creationTimestamp` старше 24 часов для `apps/web-frontend-7f98d` и `node-worker-1` (а также частичный сценарий без памяти для `apps/backend-api-54a8b` и пустой для `node-worker-2`) и возвращает переменные матрицы с периодическими пропусками. Проверки:
-
-```bash
-go test -count=1 -run TestPrometheusScenarios ./internal/fixture
-go test -count=1 -run TestPrometheusHistory ./internal/httpapi
-```
-
-### Поиск по внешнему архиву логов в Loki (опционально)
-
-По умолчанию централизованный поиск по логам выключен, ключ `loki` отсутствует в `/api/v1/capabilities`. Для включения передайте серверу Nodus флаг `--loki-service` в формате `namespace/service:port` с числовым портом от `1` до `65535`.
-
-```bash
-go run ./cmd/nodus \
-  --listen=127.0.0.1:8080 \
-  --data-dir=./data \
-  --allowed-origins="http://localhost:5173,http://127.0.0.1:8080,http://localhost:8080" \
-  --mounts-dir=./mounts \
-  --loki-service=monitoring/loki:3100
-```
-
-- **Разрешение и арендаторы**. Тот же локатор разрешается через прокси выбранного Kubernetes API-сервера (`/api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/loki/api/v1/query_range`). Поддерживается только один арендатор Loki на кластер.
-- **Проверка прав и fail closed**. Перед каждым обращением к Loki сервер отправляет непостоянный `SelfSubjectAccessReview` с проверкой `get` на `pods/log` для всего выбранного namespace без указания имени Pod. При отказе или ошибке проверки Loki не вызывается. Для работы также нужно право `get` на `services/proxy` в указанном namespace.
-- **Лимиты и формат поиска**. Обязателен один конкретный namespace без `*`, поля `pod` и `container` задаются точными именами. Допустимые диапазоны `15m`, `1h`, `6h` и `24h`, лимиты `100`, `200` и `500` строк. Текст поиска ограничен `256` байтами UTF-8 без управляющих символов и передаётся как буквальная регистрозависимая подстрока, а не LogQL.
-- **Метки и внешний архив**. В потоках Loki требуются метки `namespace`, `pod` и `container`. Nodus не хранит локальный архив логов и не сохраняет поисковые запросы или результаты.
-- **Видимость поискового текста**. Текст поиска передаётся в параметрах запроса к API-серверу и прокси Loki и может попадать в их журналы доступа.
-
-Для локальной проверки на синтетических данных запустите `nodus-fixture` с флагом `--loki-scenarios`. Флаг совместим с остальными сценариями.
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --loki-scenarios
-```
-
-Фикстура обрабатывает непостоянный `POST` `SelfSubjectAccessReview` (разрешает `get` на `pods/log` в `apps` и `default`, отклоняет `forbidden` и прочие проверки) и отвечает на `GET` к `/api/v1/namespaces/monitoring/services/loki:3100/proxy/loki/api/v1/query_range`. В `apps` формируются чередующиеся записи от `web-frontend-7f98d` (`frontend`) и `backend-api-54a8b` (`api`), включая `timeout` и более `100` строк за `24h`, а для `default` возвращается пустой результат.
-
-```bash
-go test -count=1 -run TestLokiScenarios ./internal/fixture
-go test -count=1 -run TestLokiSearch ./internal/httpapi
-```
-
-### Планирование ёмкости (Capacity)
-
-Встроенный read-only маршрут `GET /api/v1/clusters/:id/capacity` доступен по умолчанию без Prometheus и `metrics-server` и возвращает снимок всего кластера без параметра namespace. Полный контракт, пределы снимка (`5000` Nodes, `50000` Pods включая завершённые, `200` страниц на список и `20` секунд без частичного инвентаря), правила расчёта через `k8s.io/component-helpers` `v0.36.2` и требования RBAC описаны в [docs/api-v1.md](docs/api-v1.md#планирование-ёмкости).
-
-Для локальной проверки на синтетических данных запустите `nodus-fixture` с флагом `--capacity-scenarios` (совместим с `--telemetry-scenarios` и остальными сценариями).
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --capacity-scenarios --telemetry-scenarios
-```
-
-Фикстура добавляет назначенные нагрузки в `apps` и `default` с неполными лимитами, неназначенные `Pending` Pods, завершённый Pod (исключается из сумм), готовый `node-worker-1` (`3` CPU и `4Gi`) и выведенный из планирования `node-worker-2` с дефицитом (`1` CPU и `1Gi` при запросе `1.5` CPU и `1536Mi`). Вместе с `--telemetry-scenarios` метрики есть только для `node-worker-1`, поэтому `metrics` равен `partial`.
-
-```bash
-go test -count=1 -run TestCapacityScenarios ./internal/fixture
-go test -count=1 -run TestCapacityIntegration ./internal/httpapi
-```
-
-### Конструктор YAML для RBAC
-
-Откройте **Конструктор RBAC** на странице подключений, в разделе «Доступ и политики» или через палитру команд. Прямой путь — `/rbac`. Подключение к Kubernetes не требуется. Nodus создаёт YAML в браузере. Проверку манифеста на целевом кластере и применение выполняет оператор.
-
-1. Выберите, что экспортировать. Можно собрать роль с привязкой, отдельную роль или привязку к существующей роли.
-2. Укажите область действия и имя роли. Если оставить имя привязки пустым, конструктор подставит имя роли.
-3. Выберите набор «Pod и логи», «Просмотр приложений» или «Масштабирование». Для точной настройки добавляйте ресурсы и отмечайте действия в таблице. Для CRD укажите API-группу без версии и имя ресурса во множественном числе.
-4. Для привязки добавьте пользователей, группы или ServiceAccount. Если namespace привязки уже заполнен, конструктор подставляет его для ServiceAccount. Поле с пометкой «авто» меняется вместе с namespace привязки. Введите значение вручную, чтобы зафиксировать его. При выдаче доступа в другой namespace появится предупреждение.
-5. Проверьте YAML, скопируйте его или скачайте файл. Два документа разделены строкой `---`. При уходе со страницы черновик удаляется.
-
-| Нужная область | Роль | Привязка |
+| | macOS | Web console |
 |---|---|---|
-| Один namespace | Role | RoleBinding |
-| Переиспользуемая роль в выбранном namespace | ClusterRole | RoleBinding |
-| Весь кластер | ClusterRole | ClusterRoleBinding |
+| Runtime | Apple Silicon, macOS 14 or later | Local Go server or Docker |
+| Resources | 17 built-in kinds, namespace filter, YAML and Events | Also API discovery and custom resources |
+| Diagnostics | Container states, restart reasons, current and previous logs | Also multi-Pod logs, metrics, resource relationships and cluster comparisons |
+| Helm and GitOps | Release history, Argo CD and Flux in `main` only, unavailable in 0.1.0 | Revision history and diffs, Argo CD and Flux |
+| Cluster changes | Read-only | Read-only by default, with opt-in actions |
+| Imported kubeconfig | In memory until the window closes or disconnects | On disk in the server data directory, unencrypted |
 
-Например, для чтения логов в `apps` от имени `ops/log-agent` выберите `Role → RoleBinding`, namespace `apps`, набор «Pod и логи» и ServiceAccount `log-agent` из `ops`. Роль разрешит `get` и `list` для `pods` и `get` для `pods/log`.
+## macOS
 
-Конструктор использует явные разрешения без масок `*`. Он не запрашивает список существующих ролей, субъектов и CRD. Границы проверки прав описаны в [документации Kubernetes по RBAC](https://kubernetes.io/docs/reference/access-authn-authz/rbac/).
+1. Download [Nodus 0.1.0 for Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.1.0/Nodus-0.1.0-macos-arm64.dmg) and [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.1.0/SHA256SUMS) into the same folder.
+2. Run `shasum -a 256 -c SHA256SUMS` in that folder. Once the checksum matches, open the disk image and drag Nodus to Applications.
+3. Press `⌘O` to choose a kubeconfig. Review the API server address and context. If your account has limited access, select a specific namespace.
 
-### Обзор NetworkPolicy и RBAC
+The app is ad hoc signed. It has no Developer ID signature or Apple notarization, so macOS may block the first launch. You can also [build from source](docs/macos.md#build-and-test).
 
-Раздел «Доступ и политики» показывает объявленные политики `NetworkPolicy` и привязки RBAC для одного конкретного namespace без `*`. Открыть его можно из карточки Pod, из панели выбранного Pod на экране «Топология» или через палитру команд `Cmd/Ctrl+K` по запросу `RBAC` (либо «Доступ и политики»). Ссылкой `/c/{id}/access?ns=apps&pod=web-frontend-7f98d` можно поделиться, чтобы сразу открыть нужный namespace и выбрать этот Pod.
+Use a kubeconfig up to 2 MiB with an HTTPS endpoint and an inline token or client certificate and key. Nodus verifies the server certificate. External file references and `exec` authentication plugins are unsupported.
 
-Режим «Правила RBAC» ищет привязки по имени субъекта независимо от доступа к списку Pod. Для проверки выберите `ServiceAccount` и укажите `apps` и `other-sa` на тестовом сервере с флагом `--access-scenarios`.
+## Web console
 
-Следующие требования относятся к режиму «Pod и политики» и его [маршруту API](docs/api-v1.md#доступ-networkpolicy-и-rbac) `GET /api/v1/clusters/:id/access?namespace=apps`.
+Install the [Go version specified in go.mod](go.mod). The repository includes the compiled web interface.
 
-- **Права Kubernetes**. Обязательно право `list` на `pods` в выбранном namespace. Дополнительно используются `list` на `networkpolicies`, `rolebindings`, `roles`, `clusterrolebindings` и `clusterroles`. Каждый дополнительный источник проверяется отдельно. Если один из них недоступен или упёрся в свой лимит, остальные данные остаются видны, а отсутствие данных не считается отсутствием изоляции или прав.
-- **Пределы снимка**. Запрос ограничен `20` секундами, `5000` просмотренными Pods (включая завершённые) и оценочным бюджетом ответа `8 MiB`. При превышении этих общих пределов возвращается `502 LIMIT_EXCEEDED` без частичного снимка.
-- **Ограничения**. Показаны только объявленные селекторы, правила и роли. Обзор не доказывает фактическую сетевую связность CNI, не оценивает трафик при `hostNetwork` и не заменяет проверку эффективных прав Kubernetes.
-
-Для локальной проверки на синтетических данных запустите `nodus-fixture` с флагом `--access-scenarios` (совместим с остальными флагами).
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --access-scenarios
+```sh
+git clone https://github.com/maximmalchevsky/nodus.git
+cd nodus
+go run ./cmd/nodus
 ```
 
-Фикстура назначает `frontend-sa` и `backend-sa` для `apps/web-frontend-7f98d` и `apps/backend-api-54a8b`, добавляет `NetworkPolicy` с `matchExpressions` и TCP-портами, привязки `Role` и `ClusterRole` (включая группу, другой namespace и посторонние записи для проверки фильтрации) и возвращает `403` для `forbidden`.
+Open [127.0.0.1:8080](http://127.0.0.1:8080) to add a connection. You can also open the [RBAC builder](http://127.0.0.1:8080/rbac) without a cluster. Choose permissions and subjects, then download the YAML to review and apply yourself.
 
-```bash
-go test -count=1 -run TestAccessScenarios ./internal/fixture
-go test -count=1 -run TestAccessIntegration ./internal/httpapi
+### Try it without a cluster
+
+In a second terminal, start the sample Kubernetes API from the `nodus` directory.
+
+```sh
+go run ./cmd/nodus-fixture --out-dir=./data/fixture \
+  --diagnostic-scenarios --telemetry-scenarios --helm-scenarios --gitops-scenarios
 ```
 
-### Несколько кластеров (Fleet)
+Import `data/fixture/fixture-kubeconfig.yaml`, select the `nodus-fixture` context and choose the `apps` namespace. Read the previous logs for container `api` in `Pods → diag-crashloop`, check the revision history of `gateway` in Helm, or find `payments-api` in GitOps. Press `Ctrl+C` in each terminal to stop both processes.
 
-Страница `/fleet` показывает сводку подключённых кластеров и позволяет вручную сравнить два `Deployment` (в разных кластерах или в одном кластере с разными namespace) без сырого YAML.
+## Access and storage
 
-- **Рабочий сценарий**. Выберите подключения, namespace и имена `Deployment` для сторон A и B (подсказки берутся из загруженного списка объектов, при ограниченных правах поля можно ввести вручную) и нажмите «Сравнить». Оба запроса выполняются параллельно только по явному нажатию.
-- **Отображение различий**. Таблица объединяет разрешённые поля в отсортированном порядке и отмечает добавления (`+`), удаления (`−`), изменения (`~`) и совпадения (`=`) текстом и символами без опоры только на цвет. Совпадающие поля скрыты по умолчанию и включаются переключателем. Ошибки показываются отдельно для каждой стороны.
-- **Права Kubernetes**. Для сводки нужны права `list` на `nodes`, `pods`, `deployments` и `services`. Если один источник недоступен, запрещён (`403`) или упёрся в лимит, остальные данные остаются видны. Для сравнения двух `Deployment` нужно право `get` на выбранные `deployments` в их namespace.
+Nodus uses the Kubernetes permissions of the selected context. The web console listens on `127.0.0.1` by default and is designed for one operator. It has no built-in user login. Restrict access to `data/`, which holds imported credentials. See [server and Docker settings](docs/self-hosting.md).
 
-Полный контракт маршрутов `GET /api/v1/clusters/:id/fleet` и `GET /api/v1/clusters/:id/fleet/deployments/:namespace/:name` описан в [docs/api-v1.md](docs/api-v1.md#несколько-кластеров-fleet).
+## Documentation
 
-Для сквозной проверки запустите две локальные фикстуры (обычную и с флагом `--fleet-variant`, который меняет у `apps/web-frontend` образ на `ghcr.io/nodus/frontend:v2.0`, `replicas` на `4`, добавляет запрос CPU `250m` и HTTP `readinessProbe` на `/healthz:8080`).
+- [macOS connections, inspector and shortcuts](docs/macos.md)
+- [Web console diagnostics, Helm, GitOps, RBAC and feature flags](docs/web-features.md)
+- [Self-hosting and storage](docs/self-hosting.md)
+- [HTTP API and WebSocket](docs/api.md)
+- [Builds, tests and pull requests](CONTRIBUTING.md)
 
-```bash
-go run ./cmd/nodus-fixture --listen=127.0.0.1:8444 --out-dir=./data/fixture-a
-go run ./cmd/nodus-fixture --listen=127.0.0.1:8445 --out-dir=./data/fixture-b --fleet-variant
-```
-
-```bash
-go test -count=1 -run TestEnableFleetVariant ./internal/fixture
-```
-
-### Диагностика инцидентов
-
-Встроенный read-only маршрут `GET /api/v1/clusters/:id/incidents?namespace=apps` (либо `*` или без параметра для всех namespace) собирает активные проблемы по `Pod`, `Deployment`, `Job` и `PersistentVolumeClaim`, группируя их по владельцам. Полный контракт описан в [docs/api-v1.md](docs/api-v1.md#диагностика-инцидентов).
-
-- **Права Kubernetes**. Используются права `list` на `pods`, `replicasets`, `deployments`, `jobs`, `persistentvolumeclaims`, `events`, `nodes` и `storageclasses`. Каждый источник проверяется отдельно, поэтому отказ или лимит по одному из них не скрывает остальные данные.
-- **Безопасность отчёта**. В отчёт не копируются свободный текст событий, логи, команды, заголовки, переменные окружения, аннотации и секретные значения. Сводка событий ограничена короткими `reason`, `type`, `count` и временем по совпадению UID объекта.
-- **Ограничения**. `Pending` PVC с режимом `WaitForFirstConsumer` без явной ошибки не считается проблемой, а обычный `Pending` или неизвестный режим привязки носит справочный характер. Группировка отражает наблюдаемые факты и не доказывает первопричину сбоя.
-
-Для локальной проверки запустите `nodus-fixture` с флагом `--incident-scenarios` (совместим с остальными флагами).
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --incident-scenarios
-```
-
-Фикстура добавляет в `apps` нерабочий `Deployment` `diag-shop` с двумя проблемными `Pod` через `ReplicaSet`, неразмещённый `Pod` `diag-queue` с фактами планирования и событиями с актуальным и устаревшим UID, неудавшийся `Job` `diag-backup`, `Pending` PVC `diag-data` с ошибкой провижининга, обычный `WaitForFirstConsumer` PVC `diag-lazy`, `StorageClass` и `taint` на узлах.
-
-```bash
-go test -count=1 -run TestIncidentScenarios ./internal/fixture
-go test -count=1 -run TestIncidentsIntegration ./internal/httpapi
-```
-
-### Связи хранилища (StorageClass, PV, PVC, Pod)
-
-Встроенный read-only маршрут `GET /api/v1/clusters/:id/storage?namespace=apps` (либо `*` или без параметра для всех namespace) показывает цепочку `PVC`, `PV`, `StorageClass` и использующих `Pod` с короткими сводками событий. Полный контракт описан в [docs/api-v1.md](docs/api-v1.md#связи-хранилища-storage).
-
-- **Права Kubernetes**. Используются права `list` на `persistentvolumeclaims`, `persistentvolumes`, `storageclasses`, `pods` и `events`. Каждый источник проверяется отдельно, поэтому недоступный источник даёт `unknown` вместо ложного отсутствия объекта.
-- **Ограничения**. Связь `PVC` и `PV` считается подтверждённой (`verified`) только при взаимном совпадении `volumeName` и `claimRef` (`namespace`, `name`, `UID`). События `FailedMount` и `FailedAttachVolume` на `Pod` относятся ко всему `Pod` и не доказывают сбой конкретного `PVC`. В ответ не попадают сырые сообщения событий, `env`, аннотации и UID.
-
-Для локальной проверки запустите `nodus-fixture` с флагом `--storage-scenarios` (совместим с `--incident-scenarios` и остальными флагами).
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --storage-scenarios
-```
-
-Фикстура добавляет в `apps` подтверждённую пару `store-cache` и `pv-store-cache` (`fast-ssd`), потребителя `store-api` с актуальным и устаревшим UID событий `FailedMount`, обычный `WaitForFirstConsumer` `Pending` PVC `store-lazy` и `Pending` PVC `store-broken` с `ProvisioningFailed`.
-
-```bash
-go test -count=1 -run TestStorageScenarios ./internal/fixture
-go test -count=1 -run TestStorageIntegration ./internal/httpapi
-```
-
-### Бюджет, использование ссылок и расписания (Stages 15–17)
-
-Три встроенных read-only маршрута для одного конкретного namespace (без `*`) отвечают с заголовком `no-store`. Полный контракт описан в [docs/api-v1.md](docs/api-v1.md#бюджет-использование-и-расписания).
-
-- **Бюджет** (`GET /api/v1/clusters/:id/budget?namespace=apps`) показывает `ResourceQuota`, `LimitRange` и запросы активных `Pod`, сгруппированные по владельцу (с разрешением `ReplicaSet` в `Deployment` по UID). Пересекающиеся квоты не суммируются, отрицательный остаток сохраняется.
-- **Использование** (`GET /api/v1/clusters/:id/usage?namespace=apps&kind=configmaps|secrets|persistentvolumeclaims&name=...`) ищет ссылки в спецификациях `Pod` и рабочих нагрузок (`env`, `envFrom`, `volumes`, `projected`, `init`/`ephemeral`, `imagePullSecrets`, `PVC`), не запрашивая сам объект и не раскрывая значения `Secret` или `env`.
-- **Расписания** (`GET /api/v1/clusters/:id/schedules?namespace=apps`) показывают `CronJob` с их `Job` и `Pod` (строго по `kind` и UID, новые сверху). Оценка следующего запуска считается только в браузере.
-
-Для локальной проверки запустите `nodus-fixture` с флагом `--operations-scenarios` (совместим с `--incident-scenarios`, `--storage-scenarios` и остальными флагами).
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --operations-scenarios
-```
-
-```bash
-go test -count=1 -run TestOperationsScenarios ./internal/fixture
-go test -count=1 -run 'TestBudgetIntegration|TestUsageIntegration|TestSchedulesIntegration' ./internal/httpapi
-```
-
-### HPA, сохранённые виды, защита подключений и проверка YAML (Stages 18–21)
-
-Полные контракты новых маршрутов описаны в [docs/api-v1.md](docs/api-v1.md#hpa-защита-подключений-и-проверка-yaml).
-
-- **HPA** (`GET /api/v1/clusters/:id/hpa?namespace=apps`) читает `autoscaling/v2` в одном namespace и показывает цели, границы `min`/`max`, реплики, метрики (`Utilization`, `AverageValue`, `Value`) и условия без сырых сообщений и селекторов.
-- **Сохранённые виды списков** хранятся только локально в браузере (отдельного серверного API нет, секретные данные не сохраняются).
-- **Защита подключений** (`GET`/`PUT /api/v1/clusters/:id/protection`) хранит локальный признак окружения и защиты в SQLite для каждого подключения отдельно. На защищённом подключении сервер отклоняет новые предпросмотры и применения изменений (включая ранее созданный `previewId`), запуски терминала и `port-forward` кодом `403 CLUSTER_PROTECTED`, оставляя чтение и остановку активных `port-forward`.
-- **Проверка YAML** (`POST /api/v1/clusters/:id/yaml-check`) проверяет только `apiVersion` и `kind` одного документа (до `256 KiB`) по discovery выбранного кластера без применения, без сохранения и без вывода текста манифеста. Заявлений об устаревании версий API нет.
-
-Флаг `--operations-scenarios` дополнен двумя синтетическими `autoscaling/v2` HPA (`ops-api-hpa` на максимуме CPU и `ops-worker-hpa` без текущих метрик и с условиями).
-
-```bash
-go test -count=1 -run 'TestHPAIntegration|TestProtectionIntegration|TestYAMLCheckIntegration' ./internal/httpapi
-```
-
-### Устойчивость, обслуживание узла и разбор политик (Stages 22–24)
-
-Три встроенных read-only маршрута отвечают с `no-store` без мутаций и без сырых полей. Полные контракты описаны в [docs/api-v1.md](docs/api-v1.md#устойчивость-обслуживание-и-разбор-политик).
-
-- **Устойчивость** (`GET /api/v1/clusters/:id/resilience?namespace=apps`) показывает `Deployment` и `StatefulSet` с `desired`/`ready`, отсутствующими `readinessProbe` по контейнерам и размещением активных `Pod` по узлам (с разрешением `ReplicaSet` по UID).
-- **Обслуживание узла** (`GET /api/v1/clusters/:id/maintenance?node=node-worker-1`) собирает все `Pod` выбранного узла, подтверждённые реплики, применимые `PodDisruptionBudget` (`policy/v1`, устаревший статус даёт `null`), локальные тома (`hostPath`, `emptyDir`, подтверждённый `local` PV) и флаг `storageUnknown`. Операции drain и гарантии сохранности не выполняются.
-- **Разбор политик** (`GET /api/v1/clusters/:id/policy-trace?fromNamespace=apps&fromPod=...&toNamespace=apps&toPod=...&port=443`) статически проверяет объявленные TCP `NetworkPolicy` (селекторы namespace и pod, именованные порты, числовые `endPort`, 1-based номера правил). При `ipBlock`, `hostNetwork` или неполных данных возвращается `unknown`, фактическая связность не утверждается.
-
-Для локальной проверки запустите `nodus-fixture` с флагом `--reliability-scenarios` (совместим с `--operations-scenarios`, `--storage-scenarios` и остальными флагами).
-
-```bash
-go run ./cmd/nodus-fixture --out-dir=./data/fixture --reliability-scenarios
-```
-
-```bash
-go test -count=1 -run TestReliabilityScenarios ./internal/fixture
-go test -count=1 -run 'TestResilienceIntegration|TestMaintenanceIntegration|TestPolicyTraceIntegration' ./internal/httpapi
-```
-
-### Пояснения 403, переключение окружений и проверка черновиков YAML (Stages 25–27)
-
-Подробные контракты описаны в [docs/api-v1.md](docs/api-v1.md#пояснения-403-окружения-и-черновики-yaml).
-
-- **Пояснения `403`** добавляют необязательное поле `error.source` (`kubernetes`, `session` или `nodus`) для однозначных ответов Kubernetes `StatusError` и проверок Origin/CSRF/Host. В интерфейсе показываются известные операция, ресурс и namespace без сырых текстов ошибок.
-- **Переключение окружений** сохраняет только пары `sourceClusterId`/`sourceNamespace` → `targetClusterId`/`targetNamespace` в браузере (кроме `Secret` и кластерных ресурсов). Переход выполняется только по явному клику после проверки точного совпадения объекта через `getResource`, без нечёткого поиска и без подстановок.
-- **Черновики YAML** (`POST /api/v1/clusters/:id/draft-check`) доступны только для редактирования `Deployment`, `StatefulSet`, `Service` и `ConfigMap` (никогда `Secret`), хранятся только в памяти вкладки с исходными `UID` и `resourceVersion` и проверяются локально до `128 KiB` без запросов в Kubernetes, сохранения и эха текста.
-
-```bash
-go test -count=1 -run 'TestForbiddenErrorSourceOnFixture|TestDraftCheckIntegrationOnFixture' ./internal/httpapi
-```
-
-### Таймлайн, сравнение окружений, diff ревизий Helm и журнал действий (Stages 28–31)
-
-Контракты API и ограничения описаны в [docs/api-v1.md](docs/api-v1.md#таймлайн-сравнение-окружений-helm-и-журнал-действий).
-
-- **Таймлайн объекта** (Stage 28) показывает события и наблюдаемые переходы для `Pod`, `Deployment` и `StatefulSet` по доступным данным кластера; это не полная история жизни объекта.
-- **Сравнение окружений** (Stage 29) выполняет read-only сопоставление по явно заданным парам окружений без чтения и отображения `Secret`.
-- **Сравнение ревизий Helm** (Stage 30) позволяет сравнить Values или манифесты двух выбранных ревизий только после явного подтверждения раскрытия (данные не кешируются на диске).
-- **Журнал действий Nodus** (Stage 31, `/c/:id/audit`, `GET /api/v1/clusters/:id/audit`) хранит в локальной SQLite последние `500` записей на кластер и удаляет их вместе с подключением. Записываются только время, действие, тип ресурса, `namespace`, имя, исход (`accepted` / `failed` / `unknown`) и HTTP-статус для всех `resource-actions/*/commit` (включая `core`, `workload`, `custom`, `gitops` и `helm` с `install`/`upgrade`). Dry-run, YAML, архивы чартов, Values, UID, токены и сырые ошибки не сохраняются. Журнал отражает только действия этого экземпляра Nodus, а не внешние изменения в Kubernetes (`kubectl`, CI/CD, контроллеры).
-
-### Состояние кластера, доступ и история изменений
-
-- В разделе **Состояние кластера** (`/c/:id/health`) собраны проблемы узлов, Pod, Deployment, StatefulSet, Job и PVC. Сводка показывает, какие источники удалось прочитать. Из строки можно перейти к диагностике объекта.
-- Выбор namespace и поиск действуют на проблемы и перезапуски Pod. После обновления можно сравнить две проверки в выбранном namespace. Источники с неполными данными исключены из сравнения. При возврате из карточки объекта фильтры восстанавливаются в пределах вкладки.
-- В разделе **Доступ и политики → Правила RBAC** укажите namespace и точное имя пользователя, группы или ServiceAccount. Поиск работает и для ServiceAccount без запущенных Pod. [Как учитываются привязки и группы](docs/rbac-explorer.md).
-- В инспекторе откройте **YAML → История снимков**, чтобы сравнить две сохранённые версии или проверить, что изменилось в кластере. Снимки доступны для десяти типов ресурсов. Pod и Secret исключены. Перезагрузка вкладки очищает снимки. Учитывайте, что в конфигурациях могут быть чувствительные данные.
-- **Уведомления** включаются отдельно для каждого подключения через колокольчик в верхней панели. Пока вкладка видна, Nodus проверяет состояние раз в минуту. Первый успешный опрос задаёт точку отсчёта. Если проблема исчезла из сводки, объект мог измениться или быть удалён. История остаётся в памяти вкладки, браузер сохраняет только выбор подключений для отслеживания.
-
-[Контракты API, список ресурсов и ограничения](docs/api-v1.md#rbac-обозреватель-состояние-кластера-снимки-yaml-и-уведомления)
-
-### 3. Сборка всего проекта через единый скрипт
-
-```bash
-./scripts/build.sh
-```
-
-Скрипт выполняет:
-1. Сборку frontend (SvelteKit static build, `npm ci`, проверки типов и unit-тесты), копируя продакшн-ассеты в `internal/web/assets` с предварительной очисткой от старых хешей.
-2. Проверку форматирования Go (`gofmt -l` без молчаливой перезаписи файлов; при наличии нарушений сборка останавливается с кодом 1).
-3. Проверку воспроизводимости генерации `sqlc`: при наличии дрифта скрипт завершается с ошибкой `exit 1`.
-4. Прогон Go-тестов (`go test -v ./...`) и линтера (`go vet ./...`).
-5. Компиляцию бинарных файлов `bin/nodus` и `bin/nodus-fixture`.
-
-## Запуск в Docker
-
-### Непривилегированный контейнер и Named Volume
-
-Приложение в контейнере работает от непривилегированного пользователя `nodus` (**UID 10001, GID 10001**).
-
-Прямой bind-mount каталога с хоста (`-v ./data:/data`) не рекомендуется: каталог на хосте создается под UID пользователя хоста, поэтому процесс с UID 10001 внутри контейнера не сможет создать SQLite-базу `nodus.db` и каталог `credentials`.
-
-Для надежной работы используйте **Docker Named Volume**, права на который автоматически инициализируются контейнером:
-
-Сборка образа:
-```bash
-docker build -t nodus:local .
-```
-
-Создание тома данных:
-```bash
-docker volume create nodus-data
-```
-
-Безопасный запуск на loopback-интерфейсе:
-```bash
-docker run --rm -it \
-  --name nodus \
-  -p 127.0.0.1:8080:8080 \
-  -v nodus-data:/data \
-  nodus:local
-```
-
-### Безопасное монтирование read-only kubeconfig (`/mounts`)
-
-Сервер сканирует каталог монтирования (`mounts-dir`, по умолчанию `/mounts` в контейнере). Файлы `config`, `kubeconfig`, `*.yaml` или `*.yml`, расположенные в корне `/mounts`, регистрируются как отдельные точки монтирования (ID равен имени файла). Поддиректории регистрируются при наличии внутри файла `config` или `kubeconfig`.
-
-Пример монтирования каталога с конфигурациями в режиме **read-only** (`:ro`):
-
-Подготовка тестового каталога монтирования:
-```bash
-mkdir -p ./test-mounts && cp ./data/fixture/fixture-kubeconfig.yaml ./test-mounts/test-cluster.yaml
-```
-
-Запуск контейнера с точкой монтирования:
-```bash
-docker run --rm -it \
-  --name nodus \
-  -p 127.0.0.1:8080:8080 \
-  -v nodus-data:/data \
-  -v "$(pwd)/test-mounts:/mounts:ro" \
-  nodus:local
-```
-
-В интерфейсе (и в `GET /api/v1/mounts`) отобразится точка с ID `test-cluster.yaml`. Чтение изолировано через программную песочницу `os.OpenRoot` (Go 1.24+), предотвращающую обход директории по путям `../` и символическим ссылкам.
-
-### Подключение к фикстуре из Docker
-
-Генератор тестового сертификата фикстуры включает SAN для `localhost`, `127.0.0.1` и `host.docker.internal`. Сетевой путь и TLS проверены при запуске фикстуры на хосте и Nodus в Docker (macOS, Docker 29): для подключения сгенерируйте kubeconfig с флагом `--server-url=https://host.docker.internal:8444` и запустите контейнер с параметром `--add-host=host.docker.internal:host-gateway`.
-
-## Безопасность и хранение данных (Vault 0700/0600)
-
-- **Vault без шифрования (Plaintext at Rest):** учетные данные импортированных кластеров сохраняются в каталоге `data/credentials/` в виде изолированных YAML-снимков. Шифрование на уровне приложения (AES/KMS) в текущем срезе не реализовано.
-- **Разграничение прав POSIX:** каталог хранилища создается с правами `0700`, а файлы — с правами `0600`. Это ограничивает доступ от обычных непривилегированных процессов хоста, однако root-пользователь или процессы с прямым доступом к чтению тома данных имеют доступ к содержимому. Запись производится атомарно через `.tmp` и `os.Rename`.
-- **Сетевая изоляция:** сервер предназначен для запуска на loopback (`127.0.0.1:8080`). Не публикуйте порт на `0.0.0.0` без настройки внешнего защищенного reverse proxy.
-- **Защита от CSRF:** в приложении нет формы входа (login). Кука `nodus_session` (SameSite, HttpOnly) и проверка заголовков `Origin` и `Host` используются для защиты API и WebSocket от межсайтовых атак.
-
-## Границы и ограничения консоли
-
-1. **Только чтение (Read-Only):** интерфейс поддерживает 17 специализированных типов, чтение ресурсов из каталога API и потоковый просмотр логов текущего контейнера Pod. Изменяющие действия, проброс и терминал включаются отдельными флагами.
-2. **Single-user без логина:** в приложении нет авторизации владельца или RBAC.
-3. **Хранение секретов кластеров:** учетные данные импортированных кластеров защищены правами POSIX (0700/0600), без шифрования ключом (plaintext at rest).
-4. **Ограничения потоков WebSocket:** writer pump имеет буфер на 256 сообщений. При отставании клиента отправляются уведомления о необходимости ресинхронизации (`resync-required`) или разрыве логов (`log-gap`).
-
-## Документация
-
-- [Техническая приёмка MVP](docs/mvp-technical-acceptance.md)
-- [RBAC-обозреватель субъектов](docs/rbac-explorer.md)
-- [Проверка TLS-календаря](docs/tls-calendar-check.md)
-- [Первый рабочий срез, историческое описание](docs/first-slice.md)
-- [Закрытие локальной приёмки read-only консоли](docs/readonly-console-acceptance.md), включая зарегистрированное ограничение зависимости сборки
-- Проверка и статус реализации read-only консоли: [первый прогон](docs/readonly-console-verification.md)
-- [Первый Docker-прогон, persistence, pagination и WebSocket](docs/readonly-console-docker-verification.md)
-- Архитектура бэкенда: `docs/backend.md`
-- Контракт REST и WebSocket API: `docs/api-v1.md`
-- Протокол верификации и тестов: `docs/verification.md`
+[Report a bug](https://github.com/maximmalchevsky/nodus/issues/new) · [Release history](https://github.com/maximmalchevsky/nodus/releases)

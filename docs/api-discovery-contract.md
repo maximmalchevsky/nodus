@@ -1,6 +1,6 @@
-# Этап 5: контракт discovery и generic API
+# Обнаружение API и универсальные ресурсы
 
-Статус: реализовано. Результаты и границы проверки приведены в [отчёте](api-discovery-check.md). Основной план: [nodus-api-discovery.md](../tmp/plans/nodus-api-discovery.md). Текущий canonical API из [api-v1.md](api-v1.md) сохраняется.
+[Основной API](api-v1.md) · [Проверка обнаружения ресурсов](api-discovery-check.md)
 
 ## DTO
 
