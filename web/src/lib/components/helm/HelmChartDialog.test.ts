@@ -121,8 +121,14 @@ describe('HelmChartDialog', () => {
 		}
 	}
 
-	function storageLength(storage: Storage | undefined): number {
-		return storage && typeof storage.length === 'number' ? storage.length : 0;
+	function storageSnapshot(storage: Storage | undefined): Record<string, string | null> {
+		if (!storage || typeof storage.length !== 'number') return {};
+		const entries: Record<string, string | null> = {};
+		for (let i = 0; i < storage.length; i++) {
+			const key = storage.key(i);
+			if (key !== null) entries[key] = storage.getItem(key);
+		}
+		return entries;
 	}
 
 	beforeEach(() => {
@@ -203,6 +209,16 @@ describe('HelmChartDialog', () => {
 		});
 		commitMock.mockResolvedValueOnce(undefined);
 
+		const initialLocalStorage = storageSnapshot(
+			typeof localStorage === 'undefined' ? undefined : localStorage
+		);
+		const initialSessionStorage = storageSnapshot(
+			typeof sessionStorage === 'undefined' ? undefined : sessionStorage
+		);
+		// Only the test harness locale preference set in beforeEach may exist in localStorage.
+		expect(Object.keys(initialLocalStorage).every((k) => k === 'nodus_locale_v1')).toBe(true);
+		expect(initialSessionStorage).toEqual({});
+
 		const { dialog, props } = mountDialog();
 		await flush();
 
@@ -273,8 +289,12 @@ describe('HelmChartDialog', () => {
 		);
 		expect(props.onDone).toHaveBeenCalledWith({ namespace: 'apps', name: 'new-release' });
 		expect(valuesInput.value).toBe('');
-		expect(storageLength(typeof localStorage === 'undefined' ? undefined : localStorage)).toBe(0);
-		expect(storageLength(typeof sessionStorage === 'undefined' ? undefined : sessionStorage)).toBe(0);
+		expect(
+			storageSnapshot(typeof localStorage === 'undefined' ? undefined : localStorage)
+		).toEqual(initialLocalStorage);
+		expect(
+			storageSnapshot(typeof sessionStorage === 'undefined' ? undefined : sessionStorage)
+		).toEqual(initialSessionStorage);
 		expect(logSpy).not.toHaveBeenCalled();
 		expect(errorSpy).not.toHaveBeenCalled();
 	});

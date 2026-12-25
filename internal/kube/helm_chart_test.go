@@ -410,17 +410,21 @@ func TestRunPreparedHelmIsolationPermissionsAndNoLeak(t *testing.T) {
 	dir := t.TempDir()
 	runner := filepath.Join(dir, "helm")
 	record := filepath.Join(dir, "record")
+	statCmd := `stat -c '%a'`
+	if runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" || runtime.GOOS == "openbsd" || runtime.GOOS == "netbsd" {
+		statCmd = `stat -f '%Lp'`
+	}
 	script := `#!/bin/sh
 set -eu
 echo "ARGS=$*" >> "` + record + `"
 echo "ENV=$(env | sort | tr '\n' ' ')" >> "` + record + `"
-echo "DIRMODE=$(stat -f '%Lp' "$PWD" 2>/dev/null || stat -c '%a' "$PWD")" >> "` + record + `"
-echo "KCMODE=$(stat -f '%Lp' "$KUBECONFIG" 2>/dev/null || stat -c '%a' "$KUBECONFIG")" >> "` + record + `"
+echo "DIRMODE=$(` + statCmd + ` "$PWD")" >> "` + record + `"
+echo "KCMODE=$(` + statCmd + ` "$KUBECONFIG")" >> "` + record + `"
 echo "PWD=$PWD" >> "` + record + `"
 for a in "$@"; do
   case "$a" in
     */chart.tgz|*/values.yaml)
-      echo "FMODE=$(basename "$a")=$(stat -f '%Lp' "$a" 2>/dev/null || stat -c '%a' "$a")" >> "` + record + `"
+      echo "FMODE=$(basename "$a")=$(` + statCmd + ` "$a")" >> "` + record + `"
       ;;
   esac
 done
