@@ -164,7 +164,7 @@ COPYFILE_DISABLE=1 ditto --norsrc --noextattr --noqtn "$STAGE_APP" "$DMG_ROOT/No
 ln -s /Applications "$DMG_ROOT/Applications"
 find "$DMG_ROOT" \( -name '.DS_Store' -o -name '._*' \) -delete
 
-TMP_DMG="$DIST_DIR/.Nodus-${VERSION}-macos-${ARCH}.dmg.$$"
+TMP_DMG="$DIST_DIR/.Nodus-${VERSION}-macos-${ARCH}.$$.dmg"
 rm -f "$TMP_DMG"
 
 echo "Creating DMG..."
