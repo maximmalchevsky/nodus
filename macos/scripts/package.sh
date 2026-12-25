@@ -24,11 +24,8 @@ case "$ARCH" in
     arm64)
         GOARCH="arm64"
         ;;
-    x86_64)
-        GOARCH="amd64"
-        ;;
     *)
-        echo "error: unsupported ARCH '$ARCH' (expected arm64 or x86_64)" >&2
+        echo "error: unsupported ARCH '$ARCH' (expected arm64)" >&2
         exit 1
         ;;
 esac
@@ -48,7 +45,7 @@ cd "$MACOS_DIR"
 PLIST_SRC="$MACOS_DIR/Info.plist"
 ICONSET_DIR="$MACOS_DIR/Nodus.iconset"
 DIST_DIR="$MACOS_DIR/dist"
-OUT_ZIP="$DIST_DIR/Nodus-${VERSION}-macos-${ARCH}.zip"
+OUT_DMG="$DIST_DIR/Nodus-${VERSION}-macos-${ARCH}.dmg"
 
 plutil -lint "$PLIST_SRC" >/dev/null
 
@@ -78,11 +75,15 @@ if [ ! -d "$ICONSET_DIR" ]; then
 fi
 
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nodus-package.XXXXXX")"
-TMP_ZIP=""
+TMP_DMG=""
+MOUNT_DIR=""
 
 cleanup() {
-    if [ -n "$TMP_ZIP" ] && [ -e "$TMP_ZIP" ]; then
-        rm -f "$TMP_ZIP"
+    if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
+        hdiutil detach "$MOUNT_DIR" -quiet 2>/dev/null || true
+    fi
+    if [ -n "$TMP_DMG" ] && [ -e "$TMP_DMG" ]; then
+        rm -f "$TMP_DMG"
     fi
     if [ -d "$STAGE_DIR" ]; then
         rm -rf "$STAGE_DIR"
@@ -157,56 +158,63 @@ NODUS_TEST_HELPER="$STAGE_HELPER" NODUS_TEST_FIXTURE="$STAGE_FIXTURE" \
     swift test -j 3 --disable-xctest
 
 mkdir -p "$DIST_DIR"
-TMP_ZIP="$DIST_DIR/.Nodus-${VERSION}-macos-${ARCH}.zip.$$"
-rm -f "$TMP_ZIP"
+DMG_ROOT="$STAGE_DIR/dmg"
+mkdir -p "$DMG_ROOT"
+COPYFILE_DISABLE=1 ditto --norsrc --noextattr --noqtn "$STAGE_APP" "$DMG_ROOT/Nodus.app"
+ln -s /Applications "$DMG_ROOT/Applications"
+find "$DMG_ROOT" \( -name '.DS_Store' -o -name '._*' \) -delete
 
-echo "Creating archive..."
-COPYFILE_DISABLE=1 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$STAGE_APP" "$TMP_ZIP"
+TMP_DMG="$DIST_DIR/.Nodus-${VERSION}-macos-${ARCH}.dmg.$$"
+rm -f "$TMP_DMG"
 
-echo "Verifying archive layout..."
-ENTRIES_FILE="$STAGE_DIR/zip-entries.txt"
-zipinfo -1 "$TMP_ZIP" > "$ENTRIES_FILE"
-awk '
-    !/^Nodus\.app\// { print "error: unexpected root entry: " $0; bad = 1 }
-    /(^|\/)\.\.(\/|$)/ { print "error: path traversal entry: " $0; bad = 1 }
-    /(^|\/)__MACOSX(\/|$)/ { print "error: __MACOSX metadata entry: " $0; bad = 1 }
-    /(^|\/)\._/ { print "error: AppleDouble entry: " $0; bad = 1 }
-    /(^|\/)\.DS_Store$/ { print "error: .DS_Store entry: " $0; bad = 1 }
-    /(^|\/)\.build(\/|$)/ { print "error: build path entry: " $0; bad = 1 }
-    /nodus-fixture$/ { print "error: fixture binary leaked into archive: " $0; bad = 1 }
-    END { exit bad }
-' "$ENTRIES_FILE"
+echo "Creating DMG..."
+hdiutil create -volname "Nodus $VERSION" -srcfolder "$DMG_ROOT" -ov -format UDZO "$TMP_DMG"
 
+echo "Verifying DMG..."
+hdiutil verify "$TMP_DMG"
+
+MOUNT_DIR="$STAGE_DIR/mount"
+mkdir -p "$MOUNT_DIR"
+hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT_DIR" "$TMP_DMG"
+
+if [ ! -L "$MOUNT_DIR/Applications" ] || [ "$(readlink "$MOUNT_DIR/Applications")" != "/Applications" ]; then
+    echo "error: DMG missing /Applications symlink" >&2
+    exit 1
+fi
 for required in \
-    "Nodus.app/Contents/Info.plist" \
-    "Nodus.app/Contents/MacOS/Nodus" \
-    "Nodus.app/Contents/Helpers/nodus-mac-helper" \
-    "Nodus.app/Contents/Resources/$ICON_FILE"; do
-    if ! grep -qxF "$required" "$ENTRIES_FILE"; then
-        echo "error: archive missing required entry: $required" >&2
+    "$MOUNT_DIR/Nodus.app/Contents/Info.plist" \
+    "$MOUNT_DIR/Nodus.app/Contents/MacOS/Nodus" \
+    "$MOUNT_DIR/Nodus.app/Contents/Helpers/nodus-mac-helper" \
+    "$MOUNT_DIR/Nodus.app/Contents/Resources/$ICON_FILE"; do
+    if [ ! -e "$required" ]; then
+        echo "error: DMG missing required entry: $required" >&2
         exit 1
     fi
 done
-if ! grep -q "^Nodus\.app/Contents/Resources/Nodus_Nodus\.bundle/" "$ENTRIES_FILE"; then
-    echo "error: archive missing Nodus_Nodus.bundle contents" >&2
+if [ ! -d "$MOUNT_DIR/Nodus.app/Contents/Resources/Nodus_Nodus.bundle" ]; then
+    echo "error: DMG missing Nodus_Nodus.bundle" >&2
+    exit 1
+fi
+if find "$MOUNT_DIR" \( -name '.DS_Store' -o -name '._*' -o -name 'nodus-fixture' -o -name '__MACOSX' -o -name '.build' \) | grep -q .; then
+    echo "error: unwanted file found inside DMG" >&2
     exit 1
 fi
 
-UNPACK_DIR="$STAGE_DIR/unpack"
-mkdir -p "$UNPACK_DIR"
-COPYFILE_DISABLE=1 ditto -x -k --norsrc --noextattr --noqtn "$TMP_ZIP" "$UNPACK_DIR"
-codesign --verify --deep --strict "$UNPACK_DIR/Nodus.app"
+codesign --verify --deep --strict "$MOUNT_DIR/Nodus.app"
 
-UNPACK_VERSION="$(plutil -extract CFBundleShortVersionString raw "$UNPACK_DIR/Nodus.app/Contents/Info.plist")"
-if [ "$UNPACK_VERSION" != "$VERSION" ]; then
-    echo "error: archived Info.plist CFBundleShortVersionString '$UNPACK_VERSION' != '$VERSION'" >&2
+MOUNTED_VERSION="$(plutil -extract CFBundleShortVersionString raw "$MOUNT_DIR/Nodus.app/Contents/Info.plist")"
+if [ "$MOUNTED_VERSION" != "$VERSION" ]; then
+    echo "error: DMG Info.plist CFBundleShortVersionString '$MOUNTED_VERSION' != '$VERSION'" >&2
     exit 1
 fi
-if [ ! -s "$UNPACK_DIR/Nodus.app/Contents/Resources/$ICON_FILE" ]; then
-    echo "error: archived icon missing or empty: $ICON_FILE" >&2
+if [ ! -s "$MOUNT_DIR/Nodus.app/Contents/Resources/$ICON_FILE" ]; then
+    echo "error: DMG icon missing or empty: $ICON_FILE" >&2
     exit 1
 fi
 
-mv -f "$TMP_ZIP" "$OUT_ZIP"
-TMP_ZIP=""
-echo "Created $OUT_ZIP"
+hdiutil detach "$MOUNT_DIR" -quiet
+MOUNT_DIR=""
+
+mv -f "$TMP_DMG" "$OUT_DMG"
+TMP_DMG=""
+echo "Created $OUT_DMG"

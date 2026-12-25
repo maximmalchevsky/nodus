@@ -33,7 +33,7 @@ Nodus — локальная веб-консоль для инспекции и 
 
 [Скачать Nodus для macOS](https://github.com/maximmalchevsky/nodus/releases/latest) · [Сборки GitHub Actions](https://github.com/maximmalchevsky/nodus/actions/workflows/macos.yml)
 
-Для Mac с Apple Silicon выберите ZIP с окончанием `arm64.zip`, для Intel — `x86_64.zip`. Сверьте результат `shasum -a 256 <файл.zip>` с опубликованным `SHA256SUMS`. Распакуйте архив и перенесите `Nodus.app` в «Программы». Сборки используют локальную подпись ad hoc без Developer ID и нотариализации Apple. macOS может заблокировать первый запуск.
+Для Mac с Apple Silicon (arm64) скачайте DMG с окончанием `arm64.dmg`. Сверьте результат `shasum -a 256 <файл.dmg>` с опубликованным `SHA256SUMS`. Откройте образ и перенесите `Nodus.app` в «Программы». Сборка использует локальную подпись ad hoc без Developer ID и нотариализации Apple. macOS может заблокировать первый запуск.
 
 В `macos/` находится клиент на SwiftUI и AppKit для macOS 14 и новее. Он работает только в режиме чтения без локального веб-сервера и показывает все 17 типов ресурсов Kubernetes из веб-консоли: `Pods` (включая состояние и логи контейнеров), `Deployments`, `ReplicaSets`, `StatefulSets`, `DaemonSets`, `Jobs`, `CronJobs`, `Nodes`, `Namespaces`, `Events`, `Services`, `Ingresses`, `NetworkPolicies`, `ConfigMaps`, `Secrets`, `PersistentVolumeClaims` и `PersistentVolumes`.
 

@@ -24,16 +24,8 @@ concurrency:
 
 jobs:
   package:
-    name: Build and test ${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            arch: arm64
-          - runner: macos-26-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    name: Build and test arm64
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,8 +37,6 @@ jobs:
           check-latest: true
       - name: Validate version, test and package
         id: build
-        env:
-          ARCH: ${{ matrix.arch }}
         run: |
           version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -56,12 +46,12 @@ jobs:
           fi
           swift --version
           go version
-          make -C macos package VERSION="$version" ARCH="$ARCH"
-          echo "zip=macos/dist/Nodus-$version-macos-$ARCH.zip" >> "$GITHUB_OUTPUT"
+          make -C macos package VERSION="$version" ARCH=arm64
+          echo "dmg=macos/dist/Nodus-$version-macos-arm64.dmg" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-${{ matrix.arch }}
-          path: ${{ steps.build.outputs.zip }}
+          name: macos-arm64
+          path: ${{ steps.build.outputs.dmg }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -77,32 +67,24 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: macos-*
-          merge-multiple: true
+          name: macos-arm64
           path: packages
-      - name: Check both archives and publish
+      - name: Check DMG and publish
         working-directory: packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          files=("Nodus-$version-macos-arm64.zip" "Nodus-$version-macos-x86_64.zip")
-          for file in "${files[@]}"; do
-            unzip -tq "$file"
-          done
-          sha256sum "${files[@]}" > SHA256SUMS
-          cat > notes.md <<'EOF'
-          Nodus — нативный клиент Kubernetes для macOS 14 и новее. Работает в режиме чтения.
+          dmg="Nodus-$version-macos-arm64.dmg"
+          test -s "$dmg"
+          sha256sum "$dmg" > SHA256SUMS
+          cat > notes.md <<EOF
+          Nodus — нативный клиент Kubernetes для macOS 14 и новее (Apple Silicon, arm64). Работает в режиме чтения.
 
-          | Процессор Mac | Архив |
-          | --- | --- |
-          | Apple Silicon (серия M) | `arm64.zip` |
-          | Intel | `x86_64.zip` |
+          Откройте \`$dmg\` и перенесите \`Nodus.app\` в «Программы».
+          Для сверки скачанного образа сравните результат \`shasum -a 256 $dmg\` с \`SHA256SUMS\`.
 
-          Распакуйте подходящий ZIP и перенесите Nodus.app в «Программы».
-          Для сверки скачанного архива сравните результат `shasum -a 256 <файл.zip>` с SHA256SUMS.
-
-          Сборки подписаны локально (ad hoc), без Developer ID и нотариализации Apple. macOS может заблокировать первый запуск.
+          Сборка подписана локально (ad hoc), без Developer ID и нотариализации Apple. macOS может заблокировать первый запуск.
           EOF
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" "$dmg" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Nodus $version" --notes-file notes.md
