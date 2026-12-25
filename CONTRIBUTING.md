@@ -64,3 +64,9 @@ This starts a synthetic Kubernetes API at `https://127.0.0.1:8444`. Import `data
 | Different `apps/web-frontend` for fleet comparisons | `--fleet-variant` |
 
 Keep real kubeconfigs, tokens, certificates, `data/` and `mounts/` out of Git. For API changes, update the [API guide](docs/api.md), [detailed contract](docs/api-v1.md) and [web guide](docs/web-features.md) as appropriate.
+
+## Publishing macOS updates
+
+Increase both `CFBundleShortVersionString` and the integer `CFBundleVersion` in [Info.plist](macos/Info.plist). Sparkle compares build numbers. Keep the same public key across releases. From `macos/`, run `make package VERSION=0.2.0 ARCH=arm64` with the current version and `bash scripts/test-update.sh` to test signing with an ephemeral key.
+
+On a matching version tag, the macOS workflow signs the DMG and feed if the repository has a `SPARKLE_PRIVATE_KEY` secret. Without that secret it creates a draft. To finish a draft on the signing Mac, check out the tag, resolve SwiftPM dependencies and download the draft DMG and SHA256SUMS into `macos/dist/`. Verify the checksum against the workflow artifact. From `macos/`, run `bash scripts/sign-update.sh` using the dedicated `dev.nodus.macos.updates` Sparkle key in Keychain. Attach the resulting `dist/appcast.xml` to that draft and publish the DMG, checksums and feed together. Rebuilding the DMG changes the signature. Never commit a private key.

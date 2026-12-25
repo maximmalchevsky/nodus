@@ -234,3 +234,17 @@
 "gitOpsIssueDiscovery" = "ошибка discovery API";
 "gitOpsIssueUnavailable" = "API временно недоступен";
 "gitOpsIssueGeneric" = "ошибка чтения";
+
+"appSettings" = "Настройки…";
+"settingsGeneral" = "Основные";
+"settingsUpdates" = "Обновления";
+"settingsAppearance" = "Оформление";
+"appearance.system" = "Системное";
+"appearance.light" = "Светлое";
+"appearance.dark" = "Тёмное";
+"settingsStartResource" = "После подключения";
+"installedVersion" = "Версия Nodus";
+"checkForUpdates" = "Проверить обновления…";
+"automaticChecks" = "Проверять обновления раз в день";
+"lastUpdateCheck" = "Последняя проверка";
+"updateConsent" = "Nodus проверяет GitHub Releases, пока приложение открыто. Вы сами выбираете, когда установить обновление и перезапустить Nodus.";

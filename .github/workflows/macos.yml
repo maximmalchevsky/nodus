@@ -48,10 +48,26 @@ jobs:
           go version
           make -C macos package VERSION="$version" ARCH=arm64
           echo "dmg=macos/dist/Nodus-$version-macos-arm64.dmg" >> "$GITHUB_OUTPUT"
+      - name: Test update signing with a temporary key
+        working-directory: macos
+        run: bash scripts/test-update.sh
+      - name: Sign release update
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        working-directory: macos
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$SPARKLE_PRIVATE_KEY" ]]; then
+            echo "::notice::Missing SPARKLE_PRIVATE_KEY. The release will stay in drafts for local signing."
+            exit 0
+          fi
+          bash scripts/sign-update.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-arm64
-          path: ${{ steps.build.outputs.dmg }}
+          path: |
+            ${{ steps.build.outputs.dmg }}
+            macos/dist/appcast.xml
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -86,5 +102,9 @@ jobs:
 
           Сборка подписана локально (ad hoc), без Developer ID и нотариализации Apple. macOS может заблокировать первый запуск.
           EOF
-          gh release create "$GITHUB_REF_NAME" "$dmg" SHA256SUMS \
+          extra=(--draft)
+          if [[ -s appcast.xml ]]; then
+            extra=(appcast.xml)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$dmg" SHA256SUMS "${extra[@]}" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Nodus $version" --notes-file notes.md

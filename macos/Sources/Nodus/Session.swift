@@ -239,11 +239,12 @@ final class Session {
         }
     }
 
-    func connect(_ file: Connection, to name: String, namespace: String) {
+    func connect(_ file: Connection, to name: String, namespace: String, startingAt: ResourceKind = .pods) {
         guard let chosen = file.contexts.first(where: { $0.name == name && $0.usable }) else { return }
         disconnect()
         connection = file
         context = chosen
+        resource = startingAt
         self.namespace = namespace.trimmingCharacters(in: .whitespacesAndNewlines)
         loadResource(retryDelays: retryDelays)
         startNamespaceDiscovery(file, to: chosen.name)

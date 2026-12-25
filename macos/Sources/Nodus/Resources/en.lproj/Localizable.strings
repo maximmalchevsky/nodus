@@ -234,3 +234,17 @@
 "gitOpsIssueDiscovery" = "API discovery failed";
 "gitOpsIssueUnavailable" = "API temporarily unavailable";
 "gitOpsIssueGeneric" = "read error";
+
+"appSettings" = "Settings…";
+"settingsGeneral" = "General";
+"settingsUpdates" = "Updates";
+"settingsAppearance" = "Appearance";
+"appearance.system" = "System";
+"appearance.light" = "Light";
+"appearance.dark" = "Dark";
+"settingsStartResource" = "Open after connecting";
+"installedVersion" = "Nodus version";
+"checkForUpdates" = "Check for Updates…";
+"automaticChecks" = "Check for updates daily";
+"lastUpdateCheck" = "Last checked";
+"updateConsent" = "Nodus checks GitHub Releases while the app is running. You decide when to install an update and restart.";

@@ -21,17 +21,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct NodusApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var updates = AppUpdates()
 
     var body: some Scene {
         WindowGroup {
             Workspace()
+                .modifier(PreferredAppearance())
         }
         .defaultSize(width: 1180, height: 710)
         .windowResizability(.contentSize)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button(localized("checkForUpdates")) { updates.check() }
+                    .disabled(!updates.canCheck)
+            }
             SidebarCommands()
             WorkspaceCommands()
+        }
+        Settings {
+            NodusSettings(updates: updates)
+                .modifier(PreferredAppearance())
         }
     }
 }
@@ -107,6 +117,7 @@ private struct Workspace: View {
                 Menu {
                     Button(localized("context")) { session.pending = session.connection }
                     Button(localized("open"), action: session.chooseFile).disabled(session.importing)
+                    SettingsLink { Label(localized("appSettings"), systemImage: "gearshape") }
                     Divider()
                     Button(localized("disconnect"), action: session.disconnect)
                 } label: {

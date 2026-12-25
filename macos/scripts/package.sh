@@ -103,8 +103,9 @@ STAGE_FIXTURE="$STAGE_DIR/nodus-fixture"
 PLATFORM=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_OS" -Xlinker "$SDK")
 
 echo "Building Nodus release binary ($ARCH)..."
-swift build -j 3 -c release "${PLATFORM[@]}"
-BIN_DIR="$(swift build -c release --show-bin-path)"
+SWIFTPM=(--disable-keychain --disable-netrc)
+swift build "${SWIFTPM[@]}" -j 3 -c release "${PLATFORM[@]}"
+BIN_DIR="$(swift build "${SWIFTPM[@]}" -c release --show-bin-path)"
 
 if [ ! -x "$BIN_DIR/Nodus" ]; then
     echo "error: missing built executable $BIN_DIR/Nodus" >&2
@@ -124,6 +125,7 @@ if [ ! -s "$STAGE_RESOURCES/$ICON_FILE" ]; then
 fi
 
 install -m 755 "$BIN_DIR/Nodus" "$STAGE_BIN"
+bash "$SCRIPT_DIR/embed-sparkle.sh" "$BIN_DIR" "$STAGE_CONTENTS"
 COPYFILE_DISABLE=1 ditto --norsrc --noextattr --noqtn "$BIN_DIR/Nodus_Nodus.bundle" "$STAGE_RESOURCES/Nodus_Nodus.bundle"
 
 echo "Building nodus-mac-helper ($GOARCH)..."
@@ -155,7 +157,7 @@ go test -C "$REPO_ROOT" ./cmd/nodus-mac-helper
 echo "Building fixture and running Swift tests against signed release helper..."
 CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH" go build -C "$REPO_ROOT" -trimpath -o "$STAGE_FIXTURE" ./cmd/nodus-fixture
 NODUS_TEST_HELPER="$STAGE_HELPER" NODUS_TEST_FIXTURE="$STAGE_FIXTURE" \
-    swift test -j 3 --disable-xctest
+    swift test "${SWIFTPM[@]}" -j 3 --disable-xctest
 
 mkdir -p "$DIST_DIR"
 DMG_ROOT="$STAGE_DIR/dmg"
@@ -184,6 +186,7 @@ fi
 for required in \
     "$MOUNT_DIR/Nodus.app/Contents/Info.plist" \
     "$MOUNT_DIR/Nodus.app/Contents/MacOS/Nodus" \
+    "$MOUNT_DIR/Nodus.app/Contents/Frameworks/Sparkle.framework/Sparkle" \
     "$MOUNT_DIR/Nodus.app/Contents/Helpers/nodus-mac-helper" \
     "$MOUNT_DIR/Nodus.app/Contents/Resources/$ICON_FILE"; do
     if [ ! -e "$required" ]; then

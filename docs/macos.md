@@ -16,6 +16,16 @@ shasum -a 256 -c SHA256SUMS
 
 If the checksum matches, open the disk image and drag Nodus to Applications. This build is ad hoc signed, without a Developer ID signature or Apple notarization. macOS may block the first launch.
 
+## Settings and updates in 0.2.0
+
+The 0.2.0 changes are on `main`. Version 0.1.0 has no updater. Install 0.2.0 from its disk image when it is released, then run Nodus from Applications.
+
+Open **Nodus → Settings** with `⌘,` or the gear on the welcome screen. **General** controls the appearance (system, light or dark) and the resource list opened after connecting. These choices persist across launches.
+
+Use **Nodus → Check for Updates** for a manual check. **Settings → Updates** shows the installed version and lets you opt into daily checks while Nodus is running. You choose when to install an update and restart. Reopen your kubeconfig after restarting.
+
+The updater uses [Sparkle](https://sparkle-project.org/documentation/) to check the latest stable GitHub release. The first signed feed will ship with 0.2.0. Earlier development builds can report a feed error until that release is public. Sparkle verifies the feed and download signatures. Apple notarization is separate.
+
 ## Connect
 
 Press `⌘O` and select a kubeconfig up to 2 MiB. Check the context and API address. Nodus requires HTTPS with server certificate verification and either an inline token or an embedded client certificate and key. File references and `exec` plugins are unsupported.

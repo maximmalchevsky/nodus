@@ -84,6 +84,13 @@ struct ConnectionStart: View {
             return true
         } isTargeted: { targeted = $0 }
         .navigationTitle("")
+        .overlay(alignment: .bottomTrailing) {
+            SettingsLink { Image(systemName: "gearshape") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(localized("appSettings"))
+                .help(localized("appSettings"))
+                .padding(16)
+        }
         .toolbarBackground(.hidden, for: .windowToolbar)
     }
 
@@ -103,6 +110,7 @@ struct ConnectionStart: View {
 }
 
 struct ContextPicker: View {
+    @AppStorage(Preferences.startResource) private var startResource = ResourceKind.pods.rawValue
     let session: Session
     let file: Connection
     @ViewState private var selected = ""
@@ -219,7 +227,8 @@ struct ContextPicker: View {
                 }.keyboardShortcut(.cancelAction)
                 Button(localized("connect")) {
                     cancelLoad()
-                    session.connect(file, to: selected, namespace: namespace)
+                    session.connect(file, to: selected, namespace: namespace,
+                                    startingAt: Preferences.resource(for: startResource))
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(context?.usable != true)

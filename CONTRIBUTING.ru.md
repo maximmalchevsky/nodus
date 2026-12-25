@@ -79,3 +79,9 @@ go run ./cmd/nodus-fixture --out-dir=./data/fixture
 
 - Не добавляйте в репозиторий реальные kubeconfig, токены, сертификаты, локальные каталоги `data/` или `mounts/`.
 - При изменении API или сценариев обновляйте соответствующие разделы в [docs/api-v1.md](docs/api-v1.md) и [docs/web-features.md](docs/web-features.ru.md).
+
+## Публикация обновлений macOS
+
+Перед релизом увеличьте `CFBundleShortVersionString` и целочисленный `CFBundleVersion` в [Info.plist](macos/Info.plist). Sparkle сравнивает номера сборок. Сохраняйте один и тот же открытый ключ между релизами. Из `macos/` выполните `make package VERSION=0.2.0 ARCH=arm64` с актуальной версией и `bash scripts/test-update.sh` для проверки с временным ключом.
+
+При выпуске тега с соответствующей версией GitHub Actions подписывает DMG и ленту, если в репозитории есть секрет `SPARKLE_PRIVATE_KEY`. Иначе создаётся черновик. Для локальной подписи на Mac откройте исходники по тегу, загрузите зависимости SwiftPM, скачайте DMG и SHA256SUMS из черновика в `macos/dist/`. Сверьте контрольную сумму с артефактом сборки. Из `macos/` запустите `bash scripts/sign-update.sh` с ключом Sparkle `dev.nodus.macos.updates` в Связке ключей. Прикрепите полученный `dist/appcast.xml` к этому черновику и опубликуйте образ, контрольные суммы и ленту вместе. Повторная сборка DMG изменит подпись. Закрытый ключ нельзя сохранять в Git.

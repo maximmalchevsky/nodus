@@ -1795,6 +1795,42 @@ private actor RequestTracker {
     }
 }
 
+@Test func invalidSettingsFallBackToPods() {
+    #expect(Preferences.resource(for: "unknown") == .pods)
+    #expect(Preferences.Appearance.system.name == nil)
+    for kind in ResourceKind.allCases {
+        #expect(Preferences.resource(for: kind.rawValue) == kind)
+    }
+}
+
+@Test @MainActor
+func connectionOpensPreferredResourceWithoutFetchingPods() async throws {
+    let log = RequestLog()
+    let session = Session(send: { request in
+        await log.append(request)
+        switch request.action {
+        case .namespaces: return Response(namespaces: ["apps"], truncated: false)
+        case .nodes: return Response(nodes: [], truncated: false)
+        case .deployments: return Response(deployments: [], truncated: false)
+        default: throw BridgeError.invalidRequest
+        }
+    })
+    defer { session.disconnect() }
+    let file = try makeConnection(contexts: ["ctx-a"])
+    session.connect(file, to: "ctx-a", namespace: "apps", startingAt: .nodes)
+    try await waitUntil { !session.loading && !session.namespacesLoading }
+    #expect(session.resource == .nodes)
+    #expect(session.error == nil)
+    #expect(await log.count(for: .nodes) == 1)
+    #expect(await log.last(for: .nodes)?.namespace == nil)
+    session.connect(file, to: "ctx-a", namespace: "apps", startingAt: .deployments)
+    try await waitUntil { !session.loading && !session.namespacesLoading }
+    #expect(session.resource == .deployments)
+    #expect(session.error == nil)
+    #expect(await log.last(for: .deployments)?.namespace == "apps")
+    #expect(await log.count(for: .pods) == 0)
+}
+
 private actor RequestLog {
     private var requests: [Request] = []
 
