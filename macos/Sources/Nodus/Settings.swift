@@ -38,7 +38,7 @@ struct PreferredAppearance: ViewModifier {
 final class AppUpdates: ObservableObject {
     private let controller: SPUStandardUpdaterController
     @Published private(set) var canCheck = false
-    @Published private(set) var automatic = false
+    @Published private var automatic = false
     @Published private(set) var lastCheck: Date?
 
     init() {
@@ -51,8 +51,9 @@ final class AppUpdates: ObservableObject {
         updater.publisher(for: \.lastUpdateCheckDate).assign(to: &$lastCheck)
     }
 
-    func setAutomatic(_ enabled: Bool) {
-        controller.updater.automaticallyChecksForUpdates = enabled
+    var automaticChecks: Bool {
+        get { automatic }
+        set { controller.updater.automaticallyChecksForUpdates = newValue }
     }
 
     func check() {
@@ -104,9 +105,7 @@ struct NodusSettings: View {
                     }
                 }
                 Section {
-                    Toggle(localized("automaticChecks"), isOn: Binding(
-                        get: { updates.automatic }, set: updates.setAutomatic
-                    ))
+                    Toggle(localized("automaticChecks"), isOn: $updates.automaticChecks)
                 } footer: {
                     Text(localized("updateConsent"))
                 }
