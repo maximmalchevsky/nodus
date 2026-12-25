@@ -4,6 +4,7 @@ import SwiftUI
 enum ResourceGroup: String, CaseIterable, Identifiable, Sendable {
     case cluster
     case workloads
+    case delivery
     case network
     case configuration
     case storage
@@ -14,6 +15,7 @@ enum ResourceGroup: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .cluster: return localized("groupCluster")
         case .workloads: return localized("groupWorkloads")
+        case .delivery: return localized("groupDelivery")
         case .network: return localized("groupNetwork")
         case .configuration: return localized("groupConfiguration")
         case .storage: return localized("groupStorage")
@@ -24,6 +26,7 @@ enum ResourceGroup: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .cluster: return [.nodes, .namespaceList, .events]
         case .workloads: return [.pods, .deployments, .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs]
+        case .delivery: return [.helm, .gitOps]
         case .network: return [.services, .ingresses, .networkPolicies]
         case .configuration: return [.configMaps, .secrets]
         case .storage: return [.persistentVolumeClaims, .persistentVolumes]
@@ -36,6 +39,8 @@ extension ResourceKind {
         switch self {
         case .pods: return localized("pods")
         case .deployments: return localized("deployments")
+        case .helm: return "Helm"
+        case .gitOps: return "GitOps"
         case .services: return localized("services")
         case .ingresses: return localized("ingresses")
         case .events: return localized("events")
@@ -58,6 +63,8 @@ extension ResourceKind {
         switch self {
         case .pods: return "Pod"
         case .deployments: return "Deployment"
+        case .helm: return "Helm"
+        case .gitOps: return "GitOps"
         case .services: return "Service"
         case .ingresses: return "Ingress"
         case .events: return "Event"
@@ -84,6 +91,8 @@ extension ResourceKind {
         switch self {
         case .pods: return "shippingbox"
         case .deployments: return "square.3.layers.3d"
+        case .helm: return "archivebox"
+        case .gitOps: return "arrow.triangle.branch"
         case .services: return "network"
         case .ingresses: return "globe"
         case .events: return "list.bullet.rectangle"
@@ -103,13 +112,19 @@ extension ResourceKind {
     }
 
     var searchPrompt: String {
-        isNamespaced ? localized("find") : localized("findNodes")
+        switch self {
+        case .helm: return localized("findHelm")
+        case .gitOps: return localized("findGitOps")
+        default: return isNamespaced ? localized("find") : localized("findNodes")
+        }
     }
 
     var emptyTitle: String {
         switch self {
         case .pods: return localized("empty")
         case .deployments: return localized("emptyDeployments")
+        case .helm: return localized("emptyHelm")
+        case .gitOps: return localized("emptyGitOps")
         case .services: return localized("emptyServices")
         case .ingresses: return localized("emptyIngresses")
         case .events: return localized("emptyEvents")
@@ -122,6 +137,8 @@ extension ResourceKind {
         switch self {
         case .pods: return localized("loadFailed")
         case .deployments: return localized("loadFailedDeployments")
+        case .helm: return localized("loadFailedHelm")
+        case .gitOps: return localized("loadFailedGitOps")
         case .services: return localized("loadFailedServices")
         case .ingresses: return localized("loadFailedIngresses")
         case .events: return localized("loadFailedEvents")

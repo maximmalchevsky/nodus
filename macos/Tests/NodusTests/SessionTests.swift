@@ -644,7 +644,8 @@ func manualNamespaceEntryRemainsAvailableAfterDiscovery() async throws {
     #expect(ResourceKind.allCases == [
         .pods, .nodes, .deployments, .services, .ingresses, .events,
         .namespaceList, .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs,
-        .networkPolicies, .configMaps, .secrets, .persistentVolumeClaims, .persistentVolumes
+        .networkPolicies, .configMaps, .secrets, .persistentVolumeClaims, .persistentVolumes,
+        .helm, .gitOps
     ])
 }
 
@@ -1063,6 +1064,227 @@ func podDiagnosticsAndLogsValidateIdentityStalenessAndCancellation() async throw
     try await waitUntil { await cancelGate.isWaiting() }
     cancelledLog.cancel()
     await #expect(throws: CancellationError.self) { try await cancelledLog.value }
+}
+
+@Test func helmAndGitOpsMatchWireContract() throws {
+    let helmReq = Request(action: .helm, kubeconfig: Data("cfg".utf8), context: "demo", namespace: "apps")
+    let helmObj = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(helmReq)) as? [String: Any])
+    #expect(helmObj["action"] as? String == "helm")
+    #expect(helmObj["namespace"] as? String == "apps")
+    #expect(helmObj["resource"] == nil && helmObj["name"] == nil && helmObj["uid"] == nil && helmObj["container"] == nil)
+
+    let allHelmReq = Request(action: .helm, kubeconfig: Data("cfg".utf8), context: "demo", namespace: nil)
+    let allHelmObj = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(allHelmReq)) as? [String: Any])
+    #expect(allHelmObj["namespace"] == nil)
+
+    let historyReq = Request(
+        action: .helmHistory,
+        kubeconfig: Data("cfg".utf8),
+        context: "demo",
+        namespace: "apps",
+        name: "gateway",
+        uid: "helm-uid-4"
+    )
+    let historyObj = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(historyReq)) as? [String: Any])
+    #expect(historyObj["action"] as? String == "helmHistory")
+    #expect(historyObj["namespace"] as? String == "apps")
+    #expect(historyObj["name"] as? String == "gateway")
+    #expect(historyObj["uid"] as? String == "helm-uid-4")
+    #expect(historyObj["resource"] == nil && historyObj["container"] == nil)
+
+    let helmResp = try JSONDecoder().decode(
+        Response.self,
+        from: Data(#"{"helm":[{"uid":"h1","namespace":"apps","name":"gateway","revision":4,"resourceVersion":"10","chart":"edge-proxy","chartVersion":"1.4.0","appVersion":"2.4.1","updated":"2026-12-25T10:00:00Z","status":"deployed"}],"skipped":2}"#.utf8)
+    )
+    let rel = try #require(helmResp.helm?.first)
+    #expect(rel.id == "h1" && rel.revision == 4 && helmResp.skipped == 2)
+    #expect(rel.matches("gateway edge-proxy deployed apps"))
+    #expect(!rel.matches("failed"))
+
+    let gitOpsReq = Request(action: .gitOps, kubeconfig: Data("cfg".utf8), context: "demo", namespace: nil)
+    let gitOpsObj = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(gitOpsReq)) as? [String: Any])
+    #expect(gitOpsObj["action"] as? String == "gitOps")
+    #expect(gitOpsObj["namespace"] == nil)
+    #expect(gitOpsObj["resource"] == nil && gitOpsObj["name"] == nil && gitOpsObj["uid"] == nil)
+
+    let gitOpsResp = try JSONDecoder().decode(
+        Response.self,
+        from: Data(#"{"gitOps":{"items":[{"uid":"g1","resourceVersion":"5","kind":"Application","provider":"Argo CD","namespace":"apps","name":"payments-api","sync":"Synced","health":"Healthy","ready":"","revision":"abc123","source":"github.com/example/platform","path":"apps/payments-api","destination":"kubernetes.default.svc/apps","project":"default","updated":"2026-12-25T10:00:00Z","suspended":false,"stale":false,"conditions":[{"type":"ComparisonError","status":"False","reason":"OK","updated":"2026-12-25T10:00:00Z"}],"actions":[]}],"installed":["Application"],"issues":[{"kind":"HelmRelease","code":"FORBIDDEN"}]}}"#.utf8)
+    )
+    let result = try #require(gitOpsResp.gitOps)
+    #expect(result.installed == ["Application"])
+    #expect(result.issues == [GitOpsIssue(kind: "HelmRelease", code: "FORBIDDEN")])
+    let item = try #require(result.items.first)
+    #expect(item.id == "g1" && item.provider == "Argo CD")
+    #expect(item.matches("payments-api argo synced healthy"))
+    #expect(!item.matches("degraded"))
+}
+
+@Test @MainActor
+func helmAndGitOpsSwitchingFilteringHistoryAndCancellation() async throws {
+    let gw4 = makeHelmRelease(uid: "gw-4", namespace: "apps", name: "gateway", revision: 4, status: "deployed")
+    let gw3 = makeHelmRelease(uid: "gw-3", namespace: "apps", name: "gateway", revision: 3, status: "superseded")
+    let argo = makeGitOpsItem(uid: "go-argo", namespace: "apps", name: "payments-api", provider: "Argo CD", kind: "Application")
+    let flux = makeGitOpsItem(uid: "go-flux", namespace: "gitops", name: "web-sync", provider: "Flux", kind: "Kustomization")
+    let staleHistoryGate = AsyncGate()
+    let log = RequestLog()
+    let returnMismatchedFirst = Flag()
+
+    let session = Session(
+        send: { request in
+            await log.append(request)
+            switch request.action {
+            case .namespaces:
+                throw BridgeError.forbidden
+            case .pods:
+                return Response(pods: [], truncated: false)
+            case .helm:
+                return Response(helm: [gw4], skipped: 1)
+            case .helmHistory:
+                if await returnMismatchedFirst.get() {
+                    return Response(helm: [gw3], skipped: 0)
+                }
+                return Response(helm: [gw4, gw3], skipped: 1)
+            case .gitOps:
+                return Response(gitOps: GitOpsResult(items: [argo, flux], installed: ["Application", "Kustomization"], issues: []))
+            default:
+                return Response(items: [], truncated: false)
+            }
+        },
+        retryDelays: []
+    )
+    defer { session.disconnect() }
+
+    let file = try makeConnection(contexts: ["ctx-a"])
+    session.connect(file, to: "ctx-a", namespace: "")
+    try await waitUntil { !session.loading && !session.namespacesLoading }
+    #expect(session.namespacesLimited == true)
+
+    // Helm list omits namespace when empty, derives namespaces, hides filtered selection, and has nil selectedReference.
+    session.selectResource(.helm)
+    try await waitUntil { !session.loading }
+    let helmReq = try #require(await log.last(for: .helm))
+    #expect(helmReq.namespace == nil)
+    #expect(session.helm == [gw4] && session.helmSkipped == 1)
+    #expect(session.namespaces.contains("apps"))
+    session.selection = gw4.uid
+    #expect(session.selectedHelm == gw4)
+    #expect(session.selectedReference == nil)
+    session.search = "missing"
+    #expect(session.filteredHelm.isEmpty && session.selectedHelm == nil)
+    await #expect(throws: BridgeError.changed) { try await session.helmHistory(for: gw4) }
+    session.search = ""
+
+    // Mismatched name/namespace/uid fails before hitting transport.
+    let beforeHistory = await log.count(for: .helmHistory)
+    await #expect(throws: BridgeError.changed) {
+        try await session.helmHistory(for: makeHelmRelease(uid: "other", namespace: "apps", name: "gateway", revision: 4, status: "deployed"))
+    }
+    #expect(await log.count(for: .helmHistory) == beforeHistory)
+
+    // First row UID mismatch throws .changed.
+    await returnMismatchedFirst.set()
+    await #expect(throws: BridgeError.changed) { try await session.helmHistory(for: gw4) }
+    let histReq = try #require(await log.last(for: .helmHistory))
+    #expect(histReq.namespace == "apps" && histReq.name == "gateway" && histReq.uid == "gw-4")
+    #expect(histReq.resource == nil && histReq.container == nil)
+
+    // Stale history response after selection change throws .changed.
+    let resetMismatched = Session(
+        send: { request in
+            switch request.action {
+            case .namespaces: return Response(namespaces: ["apps"], truncated: false)
+            case .pods: return Response(pods: [], truncated: false)
+            case .helm: return Response(helm: [gw4], skipped: 0)
+            case .helmHistory:
+                try await staleHistoryGate.wait()
+                return Response(helm: [gw4, gw3], skipped: 0)
+            default: return Response(items: [], truncated: false)
+            }
+        },
+        retryDelays: []
+    )
+    defer { resetMismatched.disconnect() }
+    resetMismatched.connect(file, to: "ctx-a", namespace: "apps")
+    try await waitUntil { !resetMismatched.loading && !resetMismatched.namespacesLoading }
+    resetMismatched.selectResource(.helm)
+    try await waitUntil { !resetMismatched.loading }
+    resetMismatched.selection = gw4.uid
+
+    let staleTask = Task { try await resetMismatched.helmHistory(for: gw4) }
+    try await waitUntil { await staleHistoryGate.isWaiting() }
+    resetMismatched.selection = nil
+    await staleHistoryGate.resumeAll()
+    await #expect(throws: BridgeError.changed) { try await staleTask.value }
+
+    // GitOps: provider filtering, search, nil selectedReference, derived namespace fallback, reset on leaving.
+    session.selectResource(.gitOps)
+    try await waitUntil { !session.loading }
+    #expect(session.helm.isEmpty && session.helmSkipped == 0)
+    #expect(session.filteredGitOps == [argo, flux])
+    #expect(session.namespaces.contains("gitops"))
+    session.gitOpsProvider = "Argo CD"
+    #expect(session.filteredGitOps == [argo])
+    session.selection = argo.uid
+    #expect(session.selectedGitOps == argo)
+    #expect(session.selectedReference == nil)
+    session.gitOpsProvider = "Flux"
+    #expect(session.filteredGitOps == [flux])
+    #expect(session.selectedGitOps == nil)
+
+    session.selectResource(.pods)
+    try await waitUntil { !session.loading }
+    #expect(session.gitOps == nil && session.gitOpsProvider.isEmpty)
+}
+
+private func makeHelmRelease(
+    uid: String,
+    namespace: String,
+    name: String,
+    revision: Int,
+    status: String
+) -> HelmRelease {
+    HelmRelease(
+        uid: uid,
+        namespace: namespace,
+        name: name,
+        resourceVersion: "1",
+        chart: "edge-proxy",
+        chartVersion: "1.\(revision).0",
+        appVersion: "2.\(revision).1",
+        updated: "2026-12-25T10:00:00Z",
+        status: status,
+        revision: revision
+    )
+}
+
+private func makeGitOpsItem(
+    uid: String,
+    namespace: String,
+    name: String,
+    provider: String,
+    kind: String
+) -> GitOpsItem {
+    GitOpsItem(
+        uid: uid,
+        resourceVersion: "1",
+        kind: kind,
+        provider: provider,
+        namespace: namespace,
+        name: name,
+        sync: "Synced",
+        health: "Healthy",
+        ready: "",
+        revision: "abc123",
+        source: "github.com/example/repo",
+        path: "apps/\(name)",
+        destination: "kubernetes.default.svc/\(namespace)",
+        project: "default",
+        updated: "2026-12-25T10:00:00Z",
+        suspended: false,
+        stale: false,
+        conditions: []
+    )
 }
 
 @Test @MainActor

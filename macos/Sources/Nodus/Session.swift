@@ -24,6 +24,7 @@ enum ResourceKind: String, CaseIterable, Sendable {
     case pods, nodes, deployments, services, ingresses, events
     case namespaceList, replicaSets, statefulSets, daemonSets, jobs, cronJobs
     case networkPolicies, configMaps, secrets, persistentVolumeClaims, persistentVolumes
+    case helm, gitOps
 }
 
 struct ResourceReference: Hashable, Sendable {
@@ -69,6 +70,9 @@ final class Session {
     private(set) var ingresses: [IngressInfo] = []
     private(set) var events: [EventInfo] = []
     private(set) var items: [CatalogItem] = []
+    private(set) var helm: [HelmRelease] = []
+    private(set) var helmSkipped = 0
+    private(set) var gitOps: GitOpsResult?
     private(set) var truncated = false
     private(set) var namespaces: [String] = []
     private(set) var namespacesLoading = false
@@ -76,6 +80,7 @@ final class Session {
     private(set) var updatedAt: Date?
     var namespace = ""
     var search = ""
+    var gitOpsProvider = ""
     var selection: String?
     var inspector = true
     var searchPresented = false
@@ -119,6 +124,14 @@ final class Session {
     var filteredItems: [CatalogItem] {
         search.isEmpty ? items : items.filter { $0.matches(search) }
     }
+    var filteredHelm: [HelmRelease] {
+        search.isEmpty ? helm : helm.filter { $0.matches(search) }
+    }
+    var filteredGitOps: [GitOpsItem] {
+        let all = gitOps?.items ?? []
+        let byProvider = gitOpsProvider.isEmpty ? all : all.filter { $0.provider == gitOpsProvider }
+        return search.isEmpty ? byProvider : byProvider.filter { $0.matches(search) }
+    }
     var selected: Pod? {
         guard resource == .pods, let selection else { return nil }
         return filtered.first { $0.uid == selection }
@@ -146,6 +159,14 @@ final class Session {
     var selectedItem: CatalogItem? {
         guard case .catalog = Self.route(for: resource), let selection else { return nil }
         return filteredItems.first { $0.id == selection }
+    }
+    var selectedHelm: HelmRelease? {
+        guard resource == .helm, let selection else { return nil }
+        return filteredHelm.first { $0.uid == selection }
+    }
+    var selectedGitOps: GitOpsItem? {
+        guard resource == .gitOps, let selection else { return nil }
+        return filteredGitOps.first { $0.uid == selection }
     }
     var selectedReference: ResourceReference? {
         let key = Self.descriptorKey(for: resource)
@@ -177,6 +198,8 @@ final class Session {
                 namespace: clusterScoped ? "" : item.namespace,
                 uid: item.uid
             )
+        case .helm, .gitOps:
+            return nil
         }
     }
 
@@ -253,11 +276,13 @@ final class Session {
         selection = nil
         truncated = false
         search = ""
+        gitOpsProvider = ""
         namespace = ""
     }
 
     func selectResource(_ kind: ResourceKind) {
         guard resource != kind else { return }
+        if resource == .gitOps { gitOpsProvider = "" }
         resource = kind
         clearResourceItems()
         selection = nil
@@ -370,6 +395,52 @@ final class Session {
             && selected?.namespace == pod.namespace
     }
 
+    func helmHistory(for release: HelmRelease) async throws -> [HelmRelease] {
+        guard let connection,
+              let context,
+              resource == .helm,
+              let selected = selectedHelm,
+              !release.uid.isEmpty,
+              !release.name.isEmpty,
+              !release.namespace.isEmpty,
+              selected.uid == release.uid,
+              selected.name == release.name,
+              selected.namespace == release.namespace else {
+            throw BridgeError.changed
+        }
+        let connectionID = connection.id
+        let contextName = context.name
+        let token = resourceRequestID
+        let query = Request(
+            action: .helmHistory,
+            kubeconfig: connection.config,
+            context: contextName,
+            namespace: release.namespace,
+            name: release.name,
+            uid: release.uid
+        )
+        let response = try await transport(query)
+        try Task.checkCancellation()
+        guard self.connection?.id == connectionID,
+              self.context?.name == contextName,
+              self.resource == .helm,
+              self.resourceRequestID == token,
+              let current = self.selectedHelm,
+              current.uid == release.uid,
+              current.name == release.name,
+              current.namespace == release.namespace else {
+            throw BridgeError.changed
+        }
+        guard let history = response.helm else { throw BridgeError.helper }
+        guard let first = history.first,
+              first.uid == release.uid,
+              first.name == release.name,
+              first.namespace == release.namespace else {
+            throw BridgeError.changed
+        }
+        return history
+    }
+
     func resourceYAML(for reference: ResourceReference) async throws -> Response {
         let response = try await fetchResourceDetail(for: reference, action: .resourceYAML)
         guard response.yaml != nil else { throw BridgeError.helper }
@@ -427,6 +498,8 @@ final class Session {
         case ingresses([IngressInfo], truncated: Bool)
         case events([EventInfo], truncated: Bool)
         case items(ResourceKind, [CatalogItem], truncated: Bool)
+        case helm([HelmRelease], skipped: Int)
+        case gitOps(GitOpsResult)
     }
 
     private func loadResource(retryDelays: [Duration]) {
@@ -529,6 +602,15 @@ final class Session {
             if !Self.isClusterScoped(kind) {
                 recordDerivedNamespaces(list.map(\.namespace), for: kind, scopedNamespace: scopedNamespace)
             }
+        case .helm(let list, let skipped):
+            helm = list
+            helmSkipped = skipped
+            truncated = false
+            recordDerivedNamespaces(list.map(\.namespace), for: .helm, scopedNamespace: scopedNamespace)
+        case .gitOps(let result):
+            gitOps = result
+            truncated = false
+            recordDerivedNamespaces(result.items.map(\.namespace), for: .gitOps, scopedNamespace: scopedNamespace)
         }
     }
 
@@ -540,6 +622,9 @@ final class Session {
         ingresses = []
         events = []
         items = []
+        helm = []
+        helmSkipped = 0
+        gitOps = nil
     }
 
     private var hasSelectedItem: Bool {
@@ -550,6 +635,8 @@ final class Session {
             || selectedIngress != nil
             || selectedEvent != nil
             || selectedItem != nil
+            || selectedHelm != nil
+            || selectedGitOps != nil
     }
 
     private func recordDerivedNamespaces(_ raw: [String], for kind: ResourceKind, scopedNamespace: String) {
@@ -569,6 +656,8 @@ final class Session {
         case services
         case ingresses
         case events
+        case helm
+        case gitOps
         case catalog(Request.Action)
     }
 
@@ -578,7 +667,8 @@ final class Session {
             return true
         case .pods, .deployments, .services, .ingresses, .events,
              .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs,
-             .networkPolicies, .configMaps, .secrets, .persistentVolumeClaims:
+             .networkPolicies, .configMaps, .secrets, .persistentVolumeClaims,
+             .helm, .gitOps:
             return false
         }
     }
@@ -602,6 +692,8 @@ final class Session {
         case .secrets: return "secrets"
         case .persistentVolumeClaims: return "persistentvolumeclaims"
         case .persistentVolumes: return "persistentvolumes"
+        case .helm: return "helm"
+        case .gitOps: return "gitOps"
         }
     }
 
@@ -613,6 +705,8 @@ final class Session {
         case .services: return .services
         case .ingresses: return .ingresses
         case .events: return .events
+        case .helm: return .helm
+        case .gitOps: return .gitOps
         case .namespaceList: return .catalog(.namespaceList)
         case .replicaSets: return .catalog(.replicaSets)
         case .statefulSets: return .catalog(.statefulSets)
@@ -647,6 +741,10 @@ final class Session {
             return Request(action: .ingresses, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
         case .events:
             return Request(action: .events, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
+        case .helm:
+            return Request(action: .helm, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
+        case .gitOps:
+            return Request(action: .gitOps, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
         case .catalog(let action):
             return Request(
                 action: action,
@@ -677,6 +775,12 @@ final class Session {
         case .events:
             guard let list = response.events else { throw BridgeError.helper }
             return .events(list, truncated: response.truncated == true)
+        case .helm:
+            guard let list = response.helm else { throw BridgeError.helper }
+            return .helm(list, skipped: response.skipped ?? 0)
+        case .gitOps:
+            guard let result = response.gitOps else { throw BridgeError.helper }
+            return .gitOps(result)
         case .catalog:
             guard let list = response.items else { throw BridgeError.helper }
             return .items(kind, list, truncated: response.truncated == true)

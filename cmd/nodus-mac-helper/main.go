@@ -231,6 +231,12 @@ func handleRequest(ctx context.Context, raw []byte) any {
 		return runPreviousLogs(ctx, parsed, req)
 	case "podDiagnostics":
 		return runPodDiagnostics(ctx, parsed, req)
+	case "helm":
+		return runHelm(ctx, parsed, req)
+	case "helmHistory":
+		return runHelmHistory(ctx, parsed, req)
+	case "gitOps":
+		return runGitOps(ctx, parsed, req)
 	default:
 		if resp, ok := handleCatalog(ctx, parsed, req); ok {
 			return resp
@@ -251,7 +257,7 @@ func decodeRequest(raw []byte) (Request, string) {
 		return Request{}, errInvalidRequest
 	}
 	switch req.Action {
-	case "contexts", "namespaces", "nodes", "deployments", "services", "ingresses", "events", "resourceYAML", "resourceEvents", "pods", "logs", "previousLogs", "podDiagnostics":
+	case "contexts", "namespaces", "nodes", "deployments", "services", "ingresses", "events", "resourceYAML", "resourceEvents", "pods", "logs", "previousLogs", "podDiagnostics", "helm", "helmHistory", "gitOps":
 		return req, ""
 	default:
 		if isCatalogAction(req.Action) {
@@ -1036,6 +1042,8 @@ func classifyError(err error) string {
 			return errForbidden
 		case security.ErrCodeResourceChanged:
 			return errChanged
+		case security.ErrCodeLimitExceeded:
+			return errTooLarge
 		case security.ErrCodeInvalidKubeconfig:
 			return errInvalidConfig
 		case security.ErrCodeUnsupportedAuth, security.ErrCodeInsecureTLSConfirmationReq, security.ErrCodePathNotAllowed:

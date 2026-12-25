@@ -59,9 +59,25 @@ struct ResourceInspectorShell: View {
     }
 
     var body: some View {
+        if session.resource == .helm {
+            if let release = session.selectedHelm {
+                HelmInspector(session: session, release: release)
+                    .id("\(session.connection?.id.uuidString ?? "")|\(session.context?.name ?? "")|\(release.uid)|\(release.resourceVersion)")
+            }
+        } else if session.resource == .gitOps {
+            if let item = session.selectedGitOps {
+                GitOpsInspector(item: item)
+                    .id(item.uid)
+            }
+        } else {
+            standardInspectorBody
+        }
+    }
+
+    private var standardInspectorBody: some View {
         let key = selectionKey
         let currentTab = activeTab(for: key)
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             Picker(localized("inspector"), selection: Binding(
                 get: { currentTab },
                 set: { newTab in

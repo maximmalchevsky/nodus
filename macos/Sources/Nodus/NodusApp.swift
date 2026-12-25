@@ -217,6 +217,8 @@ private struct Workspace: View {
         switch session.resource {
         case .pods: return session.selected != nil
         case .deployments: return session.selectedDeployment != nil
+        case .helm: return session.selectedHelm != nil
+        case .gitOps: return session.selectedGitOps != nil
         case .services: return session.selectedService != nil
         case .ingresses: return session.selectedIngress != nil
         case .events: return session.selectedEvent != nil
@@ -233,6 +235,8 @@ private struct ResourceList: View {
         switch session.resource {
         case .pods: return session.filtered.count
         case .deployments: return session.filteredDeployments.count
+        case .helm: return session.filteredHelm.count
+        case .gitOps: return session.filteredGitOps.count
         case .services: return session.filteredServices.count
         case .ingresses: return session.filteredIngresses.count
         case .events: return session.filteredEvents.count
@@ -246,6 +250,8 @@ private struct ResourceList: View {
         switch session.resource {
         case .pods: return session.filtered.contains { $0.uid == selectedID }
         case .deployments: return session.filteredDeployments.contains { $0.uid == selectedID }
+        case .helm: return session.filteredHelm.contains { $0.uid == selectedID }
+        case .gitOps: return session.filteredGitOps.contains { $0.uid == selectedID }
         case .services: return session.filteredServices.contains { $0.uid == selectedID }
         case .ingresses: return session.filteredIngresses.contains { $0.uid == selectedID }
         case .events: return session.filteredEvents.contains { $0.uid == selectedID }
@@ -257,7 +263,30 @@ private struct ResourceList: View {
     var body: some View {
         let count = visibleCount
         let hasLoaded = session.error == nil && session.updatedAt != nil
+        let gitOpsAvailability: GitOpsAvailability? = (session.resource == .gitOps && hasLoaded)
+            ? GitOpsAvailability.evaluate(
+                result: session.gitOps,
+                provider: session.gitOpsProvider,
+                visibleCount: count
+            )
+            : nil
         VStack(spacing: 0) {
+            if session.resource == .gitOps {
+                GitOpsFilterBar(
+                    provider: $session.gitOpsProvider,
+                    installed: gitOpsAvailability?.installed ?? [],
+                    hasLoaded: hasLoaded
+                )
+                Divider()
+            }
+            if session.resource == .helm && hasLoaded && session.helmSkipped > 0 {
+                HelmSkippedBanner(count: session.helmSkipped)
+                Divider()
+            }
+            if let issues = gitOpsAvailability?.issues, !issues.isEmpty {
+                GitOpsIssuesBanner(issues: issues)
+                Divider()
+            }
             Group {
                 if let error = session.error {
                     ResourceLoadErrorView(
@@ -271,9 +300,13 @@ private struct ResourceList: View {
                     if session.loading {
                         ProgressView()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let availability = gitOpsAvailability, availability.isTotalReadFailure {
+                        gitOpsEmptyState(for: availability)
                     } else if !session.search.isEmpty {
                         ContentUnavailableView.search(text: session.search)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let availability = gitOpsAvailability {
+                        gitOpsEmptyState(for: availability)
                     } else {
                         ContentUnavailableView(
                             session.resource.emptyTitle,
@@ -290,6 +323,20 @@ private struct ResourceList: View {
                     case .deployments:
                         DeploymentsTable(
                             deployments: session.filteredDeployments,
+                            selection: $session.selection
+                        ) {
+                            session.inspector = true
+                        }
+                    case .helm:
+                        HelmTable(
+                            releases: session.filteredHelm,
+                            selection: $session.selection
+                        ) {
+                            session.inspector = true
+                        }
+                    case .gitOps:
+                        GitOpsTable(
+                            items: session.filteredGitOps,
                             selection: $session.selection
                         ) {
                             session.inspector = true
@@ -359,6 +406,49 @@ private struct ResourceList: View {
         }
         .onChange(of: session.search) {
             if !selectionIsVisible { session.selection = nil }
+        }
+        .onChange(of: session.gitOpsProvider) {
+            if !selectionIsVisible { session.selection = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func gitOpsEmptyState(for availability: GitOpsAvailability) -> some View {
+        switch availability.emptyKind {
+        case .readFailed:
+            ContentUnavailableView {
+                Label(localized("gitOpsReadFailed"), systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(localized("gitOpsReadFailedHint"))
+            } actions: {
+                Button(localized("retry"), action: session.refresh)
+                    .disabled(session.loading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .notInstalled:
+            ContentUnavailableView {
+                Label(localized("gitOpsNotInstalled"), systemImage: "arrow.triangle.branch")
+            } description: {
+                Text(localized("gitOpsNotInstalledHint"))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .providerNotInstalled:
+            ContentUnavailableView {
+                Label(
+                    String(format: localized("gitOpsProviderNotInstalled"), availability.provider),
+                    systemImage: "arrow.triangle.branch"
+                )
+            } description: {
+                Text(localized("gitOpsNotInstalledHint"))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .empty:
+            ContentUnavailableView {
+                Label(localized("emptyGitOps"), systemImage: "arrow.triangle.branch")
+            } description: {
+                Text(availability.installed.joined(separator: ", "))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

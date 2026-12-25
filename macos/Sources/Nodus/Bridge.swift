@@ -103,6 +103,51 @@ struct CatalogItem: Identifiable, Decodable, Hashable, Sendable {
     }
 }
 
+struct HelmRelease: Identifiable, Decodable, Hashable, Sendable {
+    let uid, namespace, name, resourceVersion, chart, chartVersion, appVersion, updated, status: String
+    let revision: Int
+    var id: String { uid }
+
+    func matches(_ query: String) -> Bool {
+        let fields = [name, namespace, chart, chartVersion, appVersion, status, "r\(revision)", String(revision)]
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
+            fields.contains { $0.localizedCaseInsensitiveContains(String(term)) }
+        }
+    }
+}
+
+struct GitOpsCondition: Decodable, Hashable, Sendable {
+    let type, status, reason, updated: String
+}
+
+struct GitOpsItem: Identifiable, Decodable, Hashable, Sendable {
+    let uid, resourceVersion, kind, provider, namespace, name: String
+    let sync, health, ready, revision, source, path, destination, project, updated: String
+    let suspended, stale: Bool
+    let conditions: [GitOpsCondition]
+    var id: String { uid }
+
+    func matches(_ query: String) -> Bool {
+        let fields = [
+            name, namespace, kind, provider, sync, health, ready,
+            revision, source, path, destination, project
+        ] + conditions.flatMap { [$0.type, $0.status, $0.reason] }
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
+            fields.contains { $0.localizedCaseInsensitiveContains(String(term)) }
+        }
+    }
+}
+
+struct GitOpsIssue: Decodable, Hashable, Sendable {
+    let kind, code: String
+}
+
+struct GitOpsResult: Decodable, Hashable, Sendable {
+    let items: [GitOpsItem]
+    let installed: [String]
+    let issues: [GitOpsIssue]
+}
+
 struct KubeContext: Decodable, Identifiable, Hashable, Sendable {
     let name, server: String
     let supported, insecureTLS: Bool
@@ -143,6 +188,7 @@ struct Request: Encodable, Sendable {
         case namespaceList, replicaSets, statefulSets, daemonSets, jobs, cronJobs
         case networkPolicies, configMaps, secrets, persistentVolumeClaims, persistentVolumes
         case resourceYAML, resourceEvents, podDiagnostics
+        case helm, helmHistory, gitOps
         case namespaces, logs, previousLogs
     }
     let action: Action
@@ -165,6 +211,9 @@ struct Response: Decodable, Sendable {
     var ingresses: [IngressInfo]?
     var events: [EventInfo]?
     var items: [CatalogItem]?
+    var helm: [HelmRelease]?
+    var skipped: Int?
+    var gitOps: GitOpsResult?
     var namespaces: [String]?
     var diagnostics: PodDiagnostics?
     var yaml: String?
