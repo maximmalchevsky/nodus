@@ -18,13 +18,15 @@
 | Запуск | Приложение для Apple Silicon, macOS 14+ | Локальный сервер Go или Docker |
 | Ресурсы | 17 типов, фильтр по namespace, YAML и Events | Те же ресурсы, каталог API и CRD |
 | Диагностика | Состояния контейнеров, причины перезапуска, текущие и предыдущие логи | Также общие логи нескольких Pods, метрики, связи ресурсов и сравнение кластеров |
-| Helm и GitOps | История релизов, Argo CD и Flux только в `main`, в 0.1.0 их нет | История и сравнение ревизий, Argo CD и Flux |
+| Helm и GitOps | История релизов, Argo CD и Flux | История и сравнение ревизий, Argo CD и Flux |
 | Изменения | Только чтение | По умолчанию чтение. Операции записи включаются отдельно |
 | kubeconfig | В памяти окна до отключения | На диске в каталоге данных сервера, без шифрования |
 
 ## macOS
 
-1. Скачайте [Nodus 0.1.0 для Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.1.0/Nodus-0.1.0-macos-arm64.dmg) и [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.1.0/SHA256SUMS) в одну папку.
+Для перехода с 0.1.0 закройте Nodus и замените приложение версией из DMG. Начиная с 0.2.0 используйте **Nodus → Проверить обновления**.
+
+1. Скачайте [Nodus 0.2.0 для Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.0/Nodus-0.2.0-macos-arm64.dmg) и [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.0/SHA256SUMS) в одну папку.
 2. В этой папке выполните `shasum -a 256 -c SHA256SUMS`. После проверки откройте DMG и перенесите Nodus в «Программы».
 3. Нажмите `⌘O`, выберите kubeconfig и проверьте адрес API и контекст. Если нет доступа ко всему кластеру, выберите конкретный namespace.
 

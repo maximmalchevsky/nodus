@@ -18,13 +18,15 @@
 | Runtime | Apple Silicon, macOS 14 or later | Local Go server or Docker |
 | Resources | 17 built-in kinds, namespace filter, YAML and Events | Also API discovery and custom resources |
 | Diagnostics | Container states, restart reasons, current and previous logs | Also multi-Pod logs, metrics, resource relationships and cluster comparisons |
-| Helm and GitOps | Release history, Argo CD and Flux in `main` only, unavailable in 0.1.0 | Revision history and diffs, Argo CD and Flux |
+| Helm and GitOps | Release history, Argo CD and Flux | Revision history and diffs, Argo CD and Flux |
 | Cluster changes | Read-only | Read-only by default, with opt-in actions |
 | Imported kubeconfig | In memory until the window closes or disconnects | On disk in the server data directory, unencrypted |
 
 ## macOS
 
-1. Download [Nodus 0.1.0 for Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.1.0/Nodus-0.1.0-macos-arm64.dmg) and [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.1.0/SHA256SUMS) into the same folder.
+Upgrading from 0.1.0? Quit Nodus and replace the old app with the one from the disk image. From 0.2.0 onward, use **Nodus → Check for Updates**.
+
+1. Download [Nodus 0.2.0 for Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.0/Nodus-0.2.0-macos-arm64.dmg) and [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.0/SHA256SUMS) into the same folder.
 2. Run `shasum -a 256 -c SHA256SUMS` in that folder. Once the checksum matches, open the disk image and drag Nodus to Applications.
 3. Press `⌘O` to choose a kubeconfig. Review the API server address and context. If your account has limited access, select a specific namespace.
 
