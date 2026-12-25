@@ -182,20 +182,34 @@
 <style>
 	.log-modes {
 		display: flex;
-		gap: 6px 8px;
+		gap: 6px 14px;
 		flex-wrap: wrap;
-		padding: 6px 16px;
-		min-height: 40px;
-		border-bottom: 1px solid var(--border);
+		padding: 4px 14px 0;
+		min-height: 32px;
 		background: var(--bg-sidebar);
 		align-items: center;
 		flex-shrink: 0;
 	}
+	.log-modes button {
+		border: 0;
+		padding: 0;
+		color: var(--text-muted);
+		background: transparent;
+	}
+	.log-modes button:hover:not(:disabled) {
+		background: transparent;
+		text-decoration: underline;
+	}
 	.log-modes button[aria-pressed='true'] {
-		border-color: var(--accent);
-		background: var(--bg-selected);
 		color: var(--text-bright);
-		font-weight: 500;
+		font-weight: 600;
+	}
+	.log-modes button[aria-pressed='true']::before {
+		content: '';
+		width: 5px;
+		height: 5px;
+		background: currentColor;
+		border-radius: 50%;
 	}
 	.mode-note {
 		margin-left: auto;

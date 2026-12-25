@@ -14,7 +14,7 @@ import {
 	previousLogAvailability
 } from './podDiagnostics';
 import { resourceReferencePath } from './resourceLinks';
-import { calculatePodStatus } from './schemaRegistry';
+import { calculatePodStatus, podStatusLabel } from './schemaRegistry';
 
 /**
  * UI limit per Deployment logs tab.
@@ -156,6 +156,65 @@ export function formatLogStreamError(err: unknown, loc: AppLocale = get(localeSt
 	return tr(loc, 'Ошибка потока логов.', 'Log stream error.');
 }
 
+export function buildPodLogCandidates(
+	clusterId: string,
+	pod: RawResource,
+	loc: AppLocale = get(localeStore),
+	owner?: Pick<DeploymentLogCandidate, 'rsName' | 'rsUid' | 'rsRevision'>,
+	fallbackNamespace = ''
+): DeploymentLogCandidate[] {
+	const candidates: DeploymentLogCandidate[] = [];
+	const podName = pod.metadata?.name || '—';
+	const podUid = pod.metadata?.uid || '';
+	const podNs = pod.metadata?.namespace || fallbackNamespace;
+	const rawStatus = calculatePodStatus(pod);
+	const podStatusText = podStatusLabel(rawStatus);
+	const podPath = resourceReferencePath(
+		clusterId,
+		{ apiVersion: 'v1', kind: 'Pod', name: podName },
+		podNs
+	);
+	const eventsPath = podPath ? `${podPath}?tab=events` : null;
+	const containers = getPodContainers(pod);
+
+	for (const c of containers) {
+		const curr = currentLogAvailability(pod, c.name, loc);
+		const prev = previousLogAvailability(pod, c.name, loc);
+		const hasUid = podUid.length > 0;
+		const canStream = hasUid && curr.available;
+		const unavailableReason = !hasUid
+			? tr(loc, 'У Pod отсутствует UID — подписка на поток невозможна.', 'Pod has no UID — cannot subscribe to stream.')
+			: curr.available
+				? undefined
+				: curr.reason;
+
+		candidates.push({
+			key: hasUid ? makeLogSourceKey(podUid, c.name) : `no-uid:${podName}:${c.name}`,
+			podName,
+			podUid,
+			namespace: podNs,
+			container: c.name,
+			init: c.init,
+			image: typeof c.spec.image === 'string' ? c.spec.image : '',
+			rsName: owner?.rsName ?? '',
+			rsUid: owner?.rsUid ?? '',
+			rsRevision: owner?.rsRevision ?? '',
+			podStatusText,
+			podStatusClass: rawStatus.statusClass,
+			canStream,
+			unavailableReason,
+			podPath,
+			eventsPath,
+			previousLogPath:
+				podPath && prev.available
+					? `${podPath}?tab=logs&container=${encodeURIComponent(c.name)}&logMode=previous`
+					: null,
+			previousLogReason: prev.available ? prev.reason : undefined
+		});
+	}
+	return candidates;
+}
+
 export function buildDeploymentLogCandidates(
 	clusterId: string,
 	deployment: RawResource,
@@ -188,57 +247,7 @@ export function buildDeploymentLogCandidates(
 		rawPods.sort((a, b) => (a.metadata?.name || '').localeCompare(b.metadata?.name || ''));
 
 		for (const pod of rawPods) {
-			const podName = pod.metadata?.name || '—';
-			const podUid = pod.metadata?.uid || '';
-			const podNs = pod.metadata?.namespace || namespace;
-			const rawStatus = calculatePodStatus(pod);
-			const podStatusText =
-				rawStatus.status === 'Running' && rawStatus.statusClass === 'status-warn'
-					? 'Not ready'
-					: rawStatus.status;
-			const podPath = resourceReferencePath(
-				clusterId,
-				{ apiVersion: 'v1', kind: 'Pod', name: podName },
-				podNs
-			);
-			const eventsPath = podPath ? `${podPath}?tab=events` : null;
-			const containers = getPodContainers(pod);
-
-			for (const c of containers) {
-				const curr = currentLogAvailability(pod, c.name, loc);
-				const prev = previousLogAvailability(pod, c.name, loc);
-				const hasUid = podUid.length > 0;
-				const canStream = hasUid && curr.available;
-				const unavailableReason = !hasUid
-					? tr(loc, 'У Pod отсутствует UID — подписка на поток невозможна.', 'Pod has no UID — cannot subscribe to stream.')
-					: curr.available
-						? undefined
-						: curr.reason;
-
-				candidates.push({
-					key: hasUid ? makeLogSourceKey(podUid, c.name) : `no-uid:${podName}:${c.name}`,
-					podName,
-					podUid,
-					namespace: podNs,
-					container: c.name,
-					init: c.init,
-					image: typeof c.spec.image === 'string' ? c.spec.image : '',
-					rsName,
-					rsUid,
-					rsRevision,
-					podStatusText,
-					podStatusClass: rawStatus.statusClass,
-					canStream,
-					unavailableReason,
-					podPath,
-					eventsPath,
-					previousLogPath:
-						podPath && prev.available
-							? `${podPath}?tab=logs&container=${encodeURIComponent(c.name)}&logMode=previous`
-							: null,
-					previousLogReason: prev.available ? prev.reason : undefined
-				});
-			}
+			candidates.push(...buildPodLogCandidates(clusterId, pod, loc, { rsName, rsUid, rsRevision }, namespace));
 		}
 	}
 

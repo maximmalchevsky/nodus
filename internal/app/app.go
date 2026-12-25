@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,11 @@ type Config struct {
 	MountsDir             string
 	IsSecureCookie        bool
 	EnableResourceActions bool
+	HelmBinary            string
+	PrometheusService     string
+	LokiService           string
 	EnablePortForward     bool
+	EnableExec            bool
 	PortForwardConfig     portforward.Config
 }
 
@@ -42,6 +47,26 @@ type Application struct {
 }
 
 func NewApplication(ctx context.Context, cfg Config) (*Application, error) {
+	if cfg.HelmBinary != "" {
+		if !cfg.EnableResourceActions {
+			return nil, errors.New("--helm-binary requires --enable-resource-actions")
+		}
+		if err := kube.ValidateHelmBinary(ctx, cfg.HelmBinary); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := kube.ParsePrometheusService(cfg.PrometheusService); err != nil {
+		return nil, err
+	}
+	if _, err := kube.ParseLokiService(cfg.LokiService); err != nil {
+		return nil, err
+	}
+	if cfg.EnableExec {
+		host, _, err := net.SplitHostPort(cfg.ListenAddr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			return nil, errors.New("--enable-exec requires a loopback IP listen address")
+		}
+	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = "./data"
 	}
@@ -113,7 +138,11 @@ func NewApplication(ctx context.Context, cfg Config) (*Application, error) {
 		Mounts:                mounts,
 		IsSecureCookie:        cfg.IsSecureCookie,
 		EnableResourceActions: cfg.EnableResourceActions,
+		HelmBinary:            cfg.HelmBinary,
+		PrometheusService:     cfg.PrometheusService,
+		LokiService:           cfg.LokiService,
 		PortForward:           forwarder,
+		EnableExec:            cfg.EnableExec,
 	})
 	if err != nil {
 		_ = store.Close()

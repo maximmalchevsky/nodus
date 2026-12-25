@@ -14,11 +14,20 @@ import {
 	Shield,
 	FileCode,
 	Lock,
+	Package,
+	GitPullRequest,
 	HardDrive,
 	Disc,
 	BookOpen,
 	Activity,
-	GitBranch
+	AlertTriangle,
+	Bookmark,
+	CalendarClock,
+	Gauge,
+	GitBranch,
+	HeartPulse,
+	LayoutGrid,
+	Link2
 } from '@lucide/svelte';
 import type { ResourceKind } from '../api/types';
 
@@ -51,10 +60,44 @@ export function iconForNav(iconKey?: string, resourceKind?: ResourceKind): any {
 			return Activity;
 		case 'topology':
 			return GitBranch;
+		case 'fleet':
+			return LayoutGrid;
+		case 'capacity':
+			return Cpu;
+		case 'budget':
+			return Gauge;
+		case 'usage':
+			return Link2;
+		case 'schedules':
+			return CalendarClock;
+		case 'hpa':
+			return Activity;
+		case 'yaml-check':
+			return FileCode;
+		case 'resilience':
+			return Shield;
+		case 'maintenance':
+			return Server;
+		case 'policy-trace':
+			return Network;
+		case 'saved-view':
+			return Bookmark;
+		case 'health':
+			return HeartPulse;
+		case 'incidents':
+			return AlertTriangle;
+		case 'storage':
+			return HardDrive;
+		case 'access':
+			return Shield;
 		case 'api':
 			return BookOpen;
+		case 'gitops': return GitPullRequest;
+		case 'helm': return Package;
 		case 'certificates':
 			return Lock;
+		case 'audit':
+			return Clock;
 		case 'port-forward':
 			return Network;
 		default:

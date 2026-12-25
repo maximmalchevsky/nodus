@@ -3,6 +3,7 @@ package fixture
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -13,9 +14,11 @@ import (
 type apiFixtureResource struct {
 	group, version, name, kind   string
 	namespaced, table, forbidden bool
+	verbs                        []string
 	items                        []map[string]any
 	rv                           string
 	mutated                      bool
+	revision                     uint64
 }
 type apiFixtureData struct {
 	resources map[string]*apiFixtureResource
@@ -60,12 +63,23 @@ func (f *FakeK8sServer) EnableAPIDiscoveryScenarios() {
 	add("apiextensions.k8s.io", "v1", "customresourcedefinitions", "CustomResourceDefinition", false, true, false)
 	add("", "v1", "componentstatuses", "ComponentStatus", false, false, false)
 	widgets := data.resources[fixtureAPIKey("example.test", "v1", "widgets")]
+	widgets.items[0]["status"] = map[string]any{
+		"phase": "Pending",
+		"conditions": []any{map[string]any{
+			"type": "Ready", "status": "False", "reason": "Reconciling",
+			"message": "Waiting for replicas", "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
+		}},
+	}
 	for i := 0; i < 500; i++ {
 		widgets.items = append(widgets.items, fixtureAPIObject("example.test", "v1", "Widget", "apps", fmt.Sprintf("widget-%03d", i)))
 	}
 	definition := data.resources[fixtureAPIKey("apiextensions.k8s.io", "v1", "customresourcedefinitions")].items[0]
 	definition["metadata"].(map[string]any)["name"] = "widgets.example.test"
-	definition["spec"] = map[string]any{"group": "example.test", "scope": "Namespaced", "names": map[string]any{"kind": "Widget", "plural": "widgets"}, "versions": []any{map[string]any{"name": "v1", "served": true, "storage": true}}}
+	definition["spec"] = widgetDefinitionSpec()
+	definition["status"] = map[string]any{
+		"storedVersions": []string{"v1"},
+		"conditions":     []any{map[string]any{"type": "Established", "status": "True", "reason": "InitialNamesAccepted"}},
+	}
 	f.apiDiscovery = data
 }
 func apiFixtureJSON(w http.ResponseWriter, v any) {
@@ -75,7 +89,7 @@ func apiFixtureJSON(w http.ResponseWriter, v any) {
 func apiFixtureStatus(w http.ResponseWriter, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Status", "status": "Failure", "code": code, "reason": map[int]string{403: "Forbidden", 404: "NotFound", 410: "Expired", 503: "ServiceUnavailable"}[code], "message": "Synthetic API scenario"})
+	_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Status", "status": "Failure", "code": code, "reason": map[int]string{400: "BadRequest", 403: "Forbidden", 404: "NotFound", 405: "MethodNotAllowed", 409: "Conflict", 410: "Expired", 422: "Invalid", 503: "ServiceUnavailable"}[code], "message": "Synthetic API scenario"})
 }
 func (f *FakeK8sServer) handleAPIDiscovery(w http.ResponseWriter, r *http.Request) bool {
 	f.mu.Lock()
@@ -118,7 +132,18 @@ func (f *FakeK8sServer) handleAPIDiscovery(w http.ResponseWriter, r *http.Reques
 			for _, v := range versions {
 				list = append(list, map[string]any{"groupVersion": name + "/" + v, "version": v})
 			}
-			out = append(out, map[string]any{"name": name, "versions": list, "preferredVersion": map[string]any{"groupVersion": name + "/v1", "version": "v1"}})
+			preferred := "v1"
+			hasV1 := false
+			for _, v := range versions {
+				if v == "v1" {
+					hasV1 = true
+					break
+				}
+			}
+			if !hasV1 && len(versions) > 0 {
+				preferred = versions[0]
+			}
+			out = append(out, map[string]any{"name": name, "versions": list, "preferredVersion": map[string]any{"groupVersion": name + "/" + preferred, "version": preferred}})
 		}
 		f.mu.Unlock()
 		apiFixtureJSON(w, map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": out})
@@ -146,7 +171,13 @@ func (f *FakeK8sServer) handleAPIDiscovery(w http.ResponseWriter, r *http.Reques
 		resources := []any{}
 		for _, item := range data.resources {
 			if item.group == group && item.version == version {
-				resources = append(resources, map[string]any{"name": item.name, "kind": item.kind, "namespaced": item.namespaced, "verbs": []string{"get", "list", "watch"}})
+				verbs := []string{"get", "list", "watch"}
+				if len(item.verbs) > 0 {
+					verbs = append([]string(nil), item.verbs...)
+				} else if item.group == "example.test" && item.name == "widgets" {
+					verbs = append(verbs, "create", "update", "delete")
+				}
+				resources = append(resources, map[string]any{"name": item.name, "kind": item.kind, "namespaced": item.namespaced, "verbs": verbs})
 			}
 		}
 		if group == "" {
@@ -155,6 +186,9 @@ func (f *FakeK8sServer) handleAPIDiscovery(w http.ResponseWriter, r *http.Reques
 				ns         bool
 			}{{"pods", "Pod", true}, {"secrets", "Secret", true}, {"nodes", "Node", false}, {"namespaces", "Namespace", false}} {
 				resources = append(resources, map[string]any{"name": d.name, "kind": d.kind, "namespaced": d.ns, "verbs": []string{"get", "list", "watch"}})
+			}
+			if f.helmScenarios.Load() {
+				resources = append(resources, map[string]any{"name": "configmaps", "kind": "ConfigMap", "namespaced": true, "verbs": []string{"get", "list", "watch", "create", "update", "patch", "delete"}})
 			}
 			resources = append(resources, map[string]any{"name": "pods/exec", "kind": "PodExecOptions", "verbs": []string{"get", "list"}})
 		}
@@ -189,9 +223,25 @@ func (f *FakeK8sServer) handleAPIDiscovery(w http.ResponseWriter, r *http.Reques
 		apiFixtureStatus(w, 403)
 		return true
 	}
+	widgets := group == "example.test" && item.name == "widgets"
+	if widgets {
+		// Both served versions use the same storage and resource versions.
+		item = data.resources[fixtureAPIKey(group, "v1", item.name)]
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		f.mu.Unlock()
+		if widgets {
+			f.handleWidgetWrite(w, r, item, version, ns, name)
+		} else if isGitOpsFixtureResource(item) {
+			f.handleGitOpsWrite(w, r, item, ns, name)
+		} else {
+			apiFixtureStatus(w, http.StatusMethodNotAllowed)
+		}
+		return true
+	}
 	if r.URL.Query().Get("watch") == "true" {
 		f.mu.Unlock()
-		f.watchAPIFixture(w, r, item)
+		f.watchAPIFixture(w, r, item, version)
 		return true
 	}
 	objects := []map[string]any{}
@@ -202,6 +252,10 @@ func (f *FakeK8sServer) handleAPIDiscovery(w http.ResponseWriter, r *http.Reques
 		}
 		if name != "" && meta["name"] != name {
 			continue
+		}
+		if item.version != version {
+			obj = maps.Clone(obj)
+			obj["apiVersion"] = group + "/" + version
 		}
 		objects = append(objects, obj)
 	}
@@ -233,7 +287,19 @@ func (f *FakeK8sServer) handleAPIDiscovery(w http.ResponseWriter, r *http.Reques
 			return true
 		}
 	}
-	end := min(start+500, len(objects))
+	pageSize := 500
+	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed < 0 {
+			f.mu.Unlock()
+			apiFixtureStatus(w, http.StatusBadRequest)
+			return true
+		}
+		if parsed > 0 {
+			pageSize = min(parsed, 500)
+		}
+	}
+	end := min(start+pageSize, len(objects))
 	next := ""
 	if end < len(objects) {
 		next = strconv.Itoa(end) + "~" + item.rv
@@ -259,7 +325,7 @@ func (f *FakeK8sServer) handleAPIDiscovery(w http.ResponseWriter, r *http.Reques
 	_, _ = w.Write(encoded)
 	return true
 }
-func (f *FakeK8sServer) watchAPIFixture(w http.ResponseWriter, r *http.Request, item *apiFixtureResource) {
+func (f *FakeK8sServer) watchAPIFixture(w http.ResponseWriter, r *http.Request, item *apiFixtureResource, version string) {
 	if item.group == "recovery.test" && item.name == "expiring" {
 		f.mu.Lock()
 		expired := r.URL.Query().Get("resourceVersion") == "snapshot-1"
@@ -299,6 +365,9 @@ func (f *FakeK8sServer) watchAPIFixture(w http.ResponseWriter, r *http.Request, 
 			b, _ := json.Marshal(obj)
 			var copy map[string]any
 			json.Unmarshal(b, &copy)
+			if item.version != version {
+				copy["apiVersion"] = item.group + "/" + version
+			}
 			objects = append(objects, copy)
 		}
 	}
@@ -308,7 +377,7 @@ func (f *FakeK8sServer) watchAPIFixture(w http.ResponseWriter, r *http.Request, 
 	for _, obj := range objects[:min(len(objects), 1)] {
 		send("ADDED", obj)
 	}
-	if item.group == "example.test" && item.version == "v1" && item.name == "widgets" {
+	if item.group == "example.test" && version == "v1" && item.name == "widgets" && len(objects) > 0 {
 		timer := time.NewTimer(250 * time.Millisecond)
 		defer timer.Stop()
 		select {
@@ -318,7 +387,7 @@ func (f *FakeK8sServer) watchAPIFixture(w http.ResponseWriter, r *http.Request, 
 		}
 		f.mu.Lock()
 		var modified map[string]any
-		if !item.mutated {
+		if !item.mutated && len(item.items) > 0 {
 			item.mutated = true
 			item.rv = "snapshot-2"
 			item.items[0]["status"].(map[string]any)["phase"] = "Updated"

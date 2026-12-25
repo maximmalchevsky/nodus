@@ -34,10 +34,17 @@ const (
 	ErrCodeInternal                   ErrorCode = "INTERNAL"
 )
 
+const (
+	ErrorSourceKubernetes = "kubernetes"
+	ErrorSourceSession    = "session"
+	ErrorSourceNodus      = "nodus"
+)
+
 type ErrorDetail struct {
 	Code      ErrorCode `json:"code"`
 	Message   string    `json:"message"`
 	RequestID string    `json:"requestId"`
+	Source    string    `json:"source,omitempty"`
 }
 
 type APIErrorResponse struct {
@@ -49,6 +56,7 @@ type APIError struct {
 	Status    int
 	Code      ErrorCode
 	Message   string
+	Source    string
 	RequestID string
 	RawErr    error
 }
@@ -62,6 +70,15 @@ func NewAPIError(status int, code ErrorCode, message string) *APIError {
 		Status:  status,
 		Code:    code,
 		Message: message,
+	}
+}
+
+func NewAPIErrorWithSource(status int, code ErrorCode, message, source string) *APIError {
+	return &APIError{
+		Status:  status,
+		Code:    code,
+		Message: message,
+		Source:  source,
 	}
 }
 
@@ -91,6 +108,7 @@ func SendAPIError(c fiber.Ctx, err error) error {
 				Code:      apiErr.Code,
 				Message:   apiErr.Message,
 				RequestID: reqID,
+				Source:    apiErr.Source,
 			},
 		})
 	}
@@ -170,7 +188,7 @@ func SanitizeK8sError(err error) *APIError {
 		case http.StatusUnauthorized:
 			return NewAPIError(http.StatusUnauthorized, ErrCodeUnauthorized, "Kubernetes authentication failed")
 		case http.StatusForbidden:
-			return NewAPIError(http.StatusForbidden, ErrCodeForbidden, "Forbidden: insufficient permissions")
+			return NewAPIErrorWithSource(http.StatusForbidden, ErrCodeForbidden, "Forbidden: insufficient permissions", ErrorSourceKubernetes)
 		case http.StatusNotFound:
 			return NewAPIError(http.StatusNotFound, ErrCodeNotFound, "Resource not found")
 		}

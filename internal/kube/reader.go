@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -86,28 +87,34 @@ func (c *K8sClient) Clientset() *kubernetes.Clientset {
 }
 
 // CheckStatus verifies cluster reachability and returns status string: connected, unreachable, tls-error, unauthorized.
-func (c *K8sClient) CheckStatus(ctx context.Context) string {
+func (c *K8sClient) CheckStatus(ctx context.Context) (string, string) {
 	checkCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
 	// Try reading /version with timeout context
-	_, err := c.unaryClientset.Discovery().RESTClient().Get().AbsPath("/version").Do(checkCtx).Raw()
+	raw, err := c.unaryClientset.Discovery().RESTClient().Get().AbsPath("/version").Do(checkCtx).Raw()
 	if err == nil {
-		return "connected"
+		var version struct {
+			GitVersion string `json:"gitVersion"`
+		}
+		if json.Unmarshal(raw, &version) == nil && len(version.GitVersion) <= 96 {
+			return "connected", version.GitVersion
+		}
+		return "connected", ""
 	}
 
 	msg := err.Error()
 	if strings.Contains(msg, "x509") || strings.Contains(msg, "certificate") || strings.Contains(msg, "tls") {
-		return "tls-error"
+		return "tls-error", ""
 	}
 	if strings.Contains(msg, "Unauthorized") || strings.Contains(msg, "401") {
-		return "unauthorized"
+		return "unauthorized", ""
 	}
 	if strings.Contains(msg, "Forbidden") || strings.Contains(msg, "403") {
 		// Cluster is connected and responding, but version endpoint might be restricted
-		return "connected"
+		return "connected", ""
 	}
-	return "unreachable"
+	return "unreachable", ""
 }
 
 // ListResources fetches standard Kubernetes resources across the 17 canonical types.

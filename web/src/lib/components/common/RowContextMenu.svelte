@@ -12,6 +12,7 @@
 		GitBranch,
 		PanelBottomOpen,
 		Pin,
+		Play,
 		Star,
 		Terminal
 	} from '@lucide/svelte';
@@ -29,6 +30,7 @@
 		isFavorite?: boolean;
 		canPortForward?: boolean;
 		writeActions?: Exclude<ActionKind, 'create'>[];
+		onRunJob?: () => void;
 		onOpenTab: (
 			tab: 'overview' | 'events' | 'yaml' | 'rollout' | 'logs',
 			opts?: { inBottomDock?: boolean; newTab?: boolean }
@@ -46,6 +48,7 @@
 		isFavorite = false,
 		canPortForward = false,
 		writeActions = [],
+		onRunJob,
 		onOpenTab,
 		onToggleFavorite,
 		onPortForward,
@@ -219,6 +222,13 @@
 			onclick={() => void copyText(`${item.metadata.namespace}/${item.metadata.name}`)}
 		>
 			<span class="row-context-item-left"><Copy size={13} aria-hidden="true" /><span>{t(loc, 'copyNsName')}</span></span>
+		</button>
+	{/if}
+
+	{#if kind === 'cronjobs' && onRunJob}
+		<div class="row-context-sep" role="separator"></div>
+		<button type="button" class="row-context-item" role="menuitem" onclick={() => choose(onRunJob)}>
+			<span class="row-context-item-left"><Play size={13} aria-hidden="true" /><span>{tr(loc, 'Запустить Job сейчас', 'Run Job now')}</span></span>
 		</button>
 	{/if}
 

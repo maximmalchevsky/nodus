@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -ne 4 ]; then
+    echo "usage: $0 <version> <arch> <min-os> <sdk>" >&2
+    exit 1
+fi
+
+VERSION="$1"
+ARCH="$2"
+MIN_OS="$3"
+SDK="$4"
+
+if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "error: invalid VERSION '$VERSION'" >&2
+    exit 1
+fi
+if [[ "$VERSION" == *".."* ]]; then
+    echo "error: invalid VERSION '$VERSION' (must not contain '..')" >&2
+    exit 1
+fi
+
+case "$ARCH" in
+    arm64)
+        GOARCH="arm64"
+        ;;
+    x86_64)
+        GOARCH="amd64"
+        ;;
+    *)
+        echo "error: unsupported ARCH '$ARCH' (expected arm64 or x86_64)" >&2
+        exit 1
+        ;;
+esac
+
+HOST_ARCH="$(uname -m)"
+if [ "$HOST_ARCH" != "$ARCH" ]; then
+    echo "error: host architecture '$HOST_ARCH' does not match requested ARCH '$ARCH'" >&2
+    exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MACOS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$MACOS_DIR/.." && pwd)"
+
+cd "$MACOS_DIR"
+
+PLIST_SRC="$MACOS_DIR/Info.plist"
+ICONSET_DIR="$MACOS_DIR/Nodus.iconset"
+DIST_DIR="$MACOS_DIR/dist"
+OUT_ZIP="$DIST_DIR/Nodus-${VERSION}-macos-${ARCH}.zip"
+
+plutil -lint "$PLIST_SRC" >/dev/null
+
+PLIST_VERSION="$(plutil -extract CFBundleShortVersionString raw "$PLIST_SRC")"
+if [ "$PLIST_VERSION" != "$VERSION" ]; then
+    echo "error: Info.plist CFBundleShortVersionString '$PLIST_VERSION' != VERSION '$VERSION'" >&2
+    exit 1
+fi
+
+BUNDLE_EXEC="$(plutil -extract CFBundleExecutable raw "$PLIST_SRC")"
+if [ "$BUNDLE_EXEC" != "Nodus" ]; then
+    echo "error: Info.plist CFBundleExecutable '$BUNDLE_EXEC' != 'Nodus'" >&2
+    exit 1
+fi
+
+ICON_FILE="$(plutil -extract CFBundleIconFile raw "$PLIST_SRC")"
+if [ -z "$ICON_FILE" ]; then
+    echo "error: Info.plist CFBundleIconFile is empty" >&2
+    exit 1
+fi
+if [[ "$ICON_FILE" != *.icns ]]; then
+    ICON_FILE="${ICON_FILE}.icns"
+fi
+if [ ! -d "$ICONSET_DIR" ]; then
+    echo "error: missing iconset directory at $ICONSET_DIR" >&2
+    exit 1
+fi
+
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nodus-package.XXXXXX")"
+TMP_ZIP=""
+
+cleanup() {
+    if [ -n "$TMP_ZIP" ] && [ -e "$TMP_ZIP" ]; then
+        rm -f "$TMP_ZIP"
+    fi
+    if [ -d "$STAGE_DIR" ]; then
+        rm -rf "$STAGE_DIR"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+STAGE_APP="$STAGE_DIR/Nodus.app"
+STAGE_CONTENTS="$STAGE_APP/Contents"
+STAGE_MACOS="$STAGE_CONTENTS/MacOS"
+STAGE_HELPERS="$STAGE_CONTENTS/Helpers"
+STAGE_RESOURCES="$STAGE_CONTENTS/Resources"
+STAGE_BIN="$STAGE_MACOS/Nodus"
+STAGE_HELPER="$STAGE_HELPERS/nodus-mac-helper"
+STAGE_FIXTURE="$STAGE_DIR/nodus-fixture"
+
+PLATFORM=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_OS" -Xlinker "$SDK")
+
+echo "Building Nodus release binary ($ARCH)..."
+swift build -j 3 -c release "${PLATFORM[@]}"
+BIN_DIR="$(swift build -c release --show-bin-path)"
+
+if [ ! -x "$BIN_DIR/Nodus" ]; then
+    echo "error: missing built executable $BIN_DIR/Nodus" >&2
+    exit 1
+fi
+if [ ! -d "$BIN_DIR/Nodus_Nodus.bundle" ]; then
+    echo "error: missing resource bundle $BIN_DIR/Nodus_Nodus.bundle" >&2
+    exit 1
+fi
+
+mkdir -p "$STAGE_MACOS" "$STAGE_HELPERS" "$STAGE_RESOURCES"
+install -m 644 "$PLIST_SRC" "$STAGE_CONTENTS/Info.plist"
+iconutil -c icns "$ICONSET_DIR" -o "$STAGE_RESOURCES/$ICON_FILE"
+if [ ! -s "$STAGE_RESOURCES/$ICON_FILE" ]; then
+    echo "error: generated icon missing or empty: $STAGE_RESOURCES/$ICON_FILE" >&2
+    exit 1
+fi
+
+install -m 755 "$BIN_DIR/Nodus" "$STAGE_BIN"
+COPYFILE_DISABLE=1 ditto --norsrc --noextattr --noqtn "$BIN_DIR/Nodus_Nodus.bundle" "$STAGE_RESOURCES/Nodus_Nodus.bundle"
+
+echo "Building nodus-mac-helper ($GOARCH)..."
+CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH" go build -C "$REPO_ROOT" -trimpath -o "$STAGE_HELPER" ./cmd/nodus-mac-helper
+chmod 755 "$STAGE_HELPER"
+
+# Remove any stray metadata files before signing.
+find "$STAGE_APP" \( -name '.DS_Store' -o -name '._*' \) -delete
+
+echo "Signing and verifying release bundle..."
+codesign --force --sign - "$STAGE_HELPER"
+codesign --force --sign - "$STAGE_APP"
+codesign --verify --deep --strict "$STAGE_APP"
+
+APP_ARCHS="$(lipo -archs "$STAGE_BIN")"
+HELPER_ARCHS="$(lipo -archs "$STAGE_HELPER")"
+if [ "$APP_ARCHS" != "$ARCH" ]; then
+    echo "error: Nodus binary arch '$APP_ARCHS' != expected '$ARCH'" >&2
+    exit 1
+fi
+if [ "$HELPER_ARCHS" != "$ARCH" ]; then
+    echo "error: nodus-mac-helper binary arch '$HELPER_ARCHS' != expected '$ARCH'" >&2
+    exit 1
+fi
+
+echo "Running Go helper tests..."
+go test -C "$REPO_ROOT" ./cmd/nodus-mac-helper
+
+echo "Building fixture and running Swift tests against signed release helper..."
+CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH" go build -C "$REPO_ROOT" -trimpath -o "$STAGE_FIXTURE" ./cmd/nodus-fixture
+NODUS_TEST_HELPER="$STAGE_HELPER" NODUS_TEST_FIXTURE="$STAGE_FIXTURE" \
+    swift test -j 3 --disable-xctest
+
+mkdir -p "$DIST_DIR"
+TMP_ZIP="$DIST_DIR/.Nodus-${VERSION}-macos-${ARCH}.zip.$$"
+rm -f "$TMP_ZIP"
+
+echo "Creating archive..."
+COPYFILE_DISABLE=1 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$STAGE_APP" "$TMP_ZIP"
+
+echo "Verifying archive layout..."
+ENTRIES_FILE="$STAGE_DIR/zip-entries.txt"
+zipinfo -1 "$TMP_ZIP" > "$ENTRIES_FILE"
+awk '
+    !/^Nodus\.app\// { print "error: unexpected root entry: " $0; bad = 1 }
+    /(^|\/)\.\.(\/|$)/ { print "error: path traversal entry: " $0; bad = 1 }
+    /(^|\/)__MACOSX(\/|$)/ { print "error: __MACOSX metadata entry: " $0; bad = 1 }
+    /(^|\/)\._/ { print "error: AppleDouble entry: " $0; bad = 1 }
+    /(^|\/)\.DS_Store$/ { print "error: .DS_Store entry: " $0; bad = 1 }
+    /(^|\/)\.build(\/|$)/ { print "error: build path entry: " $0; bad = 1 }
+    /nodus-fixture$/ { print "error: fixture binary leaked into archive: " $0; bad = 1 }
+    END { exit bad }
+' "$ENTRIES_FILE"
+
+for required in \
+    "Nodus.app/Contents/Info.plist" \
+    "Nodus.app/Contents/MacOS/Nodus" \
+    "Nodus.app/Contents/Helpers/nodus-mac-helper" \
+    "Nodus.app/Contents/Resources/$ICON_FILE"; do
+    if ! grep -qxF "$required" "$ENTRIES_FILE"; then
+        echo "error: archive missing required entry: $required" >&2
+        exit 1
+    fi
+done
+if ! grep -q "^Nodus\.app/Contents/Resources/Nodus_Nodus\.bundle/" "$ENTRIES_FILE"; then
+    echo "error: archive missing Nodus_Nodus.bundle contents" >&2
+    exit 1
+fi
+
+UNPACK_DIR="$STAGE_DIR/unpack"
+mkdir -p "$UNPACK_DIR"
+COPYFILE_DISABLE=1 ditto -x -k --norsrc --noextattr --noqtn "$TMP_ZIP" "$UNPACK_DIR"
+codesign --verify --deep --strict "$UNPACK_DIR/Nodus.app"
+
+UNPACK_VERSION="$(plutil -extract CFBundleShortVersionString raw "$UNPACK_DIR/Nodus.app/Contents/Info.plist")"
+if [ "$UNPACK_VERSION" != "$VERSION" ]; then
+    echo "error: archived Info.plist CFBundleShortVersionString '$UNPACK_VERSION' != '$VERSION'" >&2
+    exit 1
+fi
+if [ ! -s "$UNPACK_DIR/Nodus.app/Contents/Resources/$ICON_FILE" ]; then
+    echo "error: archived icon missing or empty: $ICON_FILE" >&2
+    exit 1
+fi
+
+mv -f "$TMP_ZIP" "$OUT_ZIP"
+TMP_ZIP=""
+echo "Created $OUT_ZIP"

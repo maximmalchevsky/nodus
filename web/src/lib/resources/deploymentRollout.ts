@@ -1,5 +1,10 @@
 import { get } from 'svelte/store';
 import type { RawResource } from '../api/types';
+import {
+	extractWorkloadIdentity,
+	isValidRevision,
+	type WorkloadReplicaSetRef
+} from '../api/workloadActions';
 import { localeStore, pluralizeLocale, tr, type AppLocale } from '../i18n';
 import {
 	buildRelatedPodView,
@@ -24,8 +29,14 @@ export type ReplicaSetRole = 'current' | 'old-active' | 'active-unknown' | 'inac
 
 export interface RolloutReplicaSetView {
 	name: string;
+	hasName: boolean;
 	uid: string;
+	rawUid: string;
+	hasUid: boolean;
+	resourceVersion: string;
+	deletionTimestamp?: string;
 	revision: string;
+	rawRevision: string;
 	revisionValid: boolean;
 	role: ReplicaSetRole;
 	roleLabel: string;
@@ -116,12 +127,12 @@ export interface DeploymentRolloutLoadResult {
 	eventsError?: RelationError;
 }
 
-function parseRevision(res: RawResource): { raw: string; valid: boolean } {
+function parseRevision(res: RawResource): { raw: string; exact: string; valid: boolean } {
 	const raw = res.metadata?.annotations?.['deployment.kubernetes.io/revision'];
-	if (typeof raw !== 'string') return { raw: '', valid: false };
+	if (typeof raw !== 'string') return { raw: '', exact: '', valid: false };
 	const trimmed = raw.trim();
-	if (!trimmed) return { raw: '', valid: false };
-	return { raw: trimmed, valid: /^\d+$/.test(trimmed) };
+	if (!trimmed) return { raw: '', exact: raw, valid: false };
+	return { raw: trimmed, exact: raw, valid: /^\d+$/.test(trimmed) };
 }
 
 function canonicalizeValue(val: unknown): unknown {
@@ -425,8 +436,13 @@ export function buildDeploymentRolloutView(
 	interface CandidateRS {
 		rs: RawResource;
 		name: string;
+		hasName: boolean;
 		uid: string;
-		rev: { raw: string; valid: boolean };
+		rawUid: string;
+		hasUid: boolean;
+		resourceVersion: string;
+		deletionTimestamp?: string;
+		rev: { raw: string; exact: string; valid: boolean };
 		tpl: ExtractedTemplate;
 		templateMatch: 'match' | 'mismatch' | 'unknown';
 		revisionMatch: 'match' | 'mismatch' | 'unknown';
@@ -442,8 +458,17 @@ export function buildDeploymentRolloutView(
 	const evaluated: CandidateRS[] = ownedReplicaSets.map((rs) => {
 		const rsSpec = fields(rs.spec);
 		const rsStatus = fields(rs.status);
-		const name = rs.metadata?.name || '—';
-		const uid = rs.metadata?.uid || '';
+		const rawName = typeof rs.metadata?.name === 'string' ? rs.metadata.name.trim() : '';
+		const hasName = rawName.length > 0;
+		const name = rawName || '—';
+		const rawUid = typeof rs.metadata?.uid === 'string' ? rs.metadata.uid.trim() : '';
+		const hasUid = rawUid.length > 0;
+		const resourceVersion =
+			typeof rs.metadata?.resourceVersion === 'string' ? rs.metadata.resourceVersion.trim() : '';
+		const deletionTimestamp =
+			typeof rs.metadata?.deletionTimestamp === 'string' && rs.metadata.deletionTimestamp
+				? rs.metadata.deletionTimestamp
+				: undefined;
 		const rev = parseRevision(rs);
 		const tpl = extractPodTemplate(rsSpec.template);
 
@@ -472,14 +497,19 @@ export function buildDeploymentRolloutView(
 					? 0
 					: null;
 
-		const rawPods = uid ? (podsByRsUid.get(uid) ?? []) : [];
+		const rawPods = rawUid ? (podsByRsUid.get(rawUid) ?? []) : [];
 		const pods = rawPods.map((pod) => buildRelatedPodView(clusterId, pod, loc));
 		pods.sort((a, b) => a.severityRank - b.severityRank || a.name.localeCompare(b.name));
 
 		return {
 			rs,
 			name,
-			uid: uid || `${namespace}/${name}`,
+			hasName,
+			uid: rawUid || `${namespace}/${name}`,
+			rawUid,
+			hasUid,
+			resourceVersion,
+			deletionTimestamp,
 			rev,
 			tpl,
 			templateMatch,
@@ -490,11 +520,13 @@ export function buildDeploymentRolloutView(
 			statusReplicas,
 			pods,
 			rawPods,
-			rsPath: resourceReferencePath(
-				clusterId,
-				{ apiVersion: 'apps/v1', kind: 'ReplicaSet', name },
-				namespace
-			)
+			rsPath: hasName
+				? resourceReferencePath(
+						clusterId,
+						{ apiVersion: 'apps/v1', kind: 'ReplicaSet', name },
+						namespace
+					)
+				: null
 		};
 	});
 
@@ -646,8 +678,14 @@ export function buildDeploymentRolloutView(
 
 		return {
 			name: c.name,
+			hasName: c.hasName,
 			uid: c.uid,
+			rawUid: c.rawUid,
+			hasUid: c.hasUid,
+			resourceVersion: c.resourceVersion,
+			deletionTimestamp: c.deletionTimestamp,
 			revision: c.rev.raw,
+			rawRevision: c.rev.exact,
 			revisionValid: c.rev.valid,
 			role,
 			roleLabel,
@@ -912,4 +950,66 @@ export async function loadDeploymentRollout(
 		eventsTruncationReason: eventsData?.truncationReason,
 		eventsError
 	};
+}
+
+export function isDeploymentPaused(deployment: RawResource | null | undefined): boolean {
+	const spec = fields(deployment?.spec);
+	return spec.paused !== undefined && spec.paused !== false;
+}
+
+/**
+ * Computes eligible rollback targets keyed by RolloutReplicaSetView.uid.
+ * Excludes current/unidentified RS, paused/terminating/incomplete Deployments,
+ * truncated RS lists, ambiguous revisions/UIDs, and RS entries missing actual metadata or template.
+ */
+export function computeRollbackTargets(
+	view: DeploymentRolloutView,
+	deployment: RawResource | null | undefined,
+	options?: { replicaSetsTruncated?: boolean }
+): Map<string, WorkloadReplicaSetRef> {
+	const targets = new Map<string, WorkloadReplicaSetRef>();
+	if (!extractWorkloadIdentity(deployment)) return targets;
+	if (isDeploymentPaused(deployment)) return targets;
+	if (options?.replicaSetsTruncated) return targets;
+	if (view.generationStatus !== 'current') return targets;
+	if (view.currentReplicaSetStatus !== 'identified' || !view.currentReplicaSetUid) return targets;
+	if (!isValidRevision(view.deploymentRevision)) return targets;
+	const depRawRevision = deployment?.metadata?.annotations?.['deployment.kubernetes.io/revision'];
+	if (!isValidRevision(depRawRevision)) return targets;
+
+	const currentRevision = BigInt(depRawRevision);
+	const revCounts = new Map<bigint, number>();
+	const uidCounts = new Map<string, number>();
+
+	for (const rs of view.replicaSets) {
+		if (rs.hasUid) {
+			uidCounts.set(rs.rawUid, (uidCounts.get(rs.rawUid) ?? 0) + 1);
+		}
+		if (isValidRevision(rs.rawRevision)) {
+			const rev = BigInt(rs.rawRevision);
+			revCounts.set(rev, (revCounts.get(rev) ?? 0) + 1);
+		}
+	}
+
+	for (const rs of view.replicaSets) {
+		if (rs.role !== 'old-active' && rs.role !== 'inactive') continue;
+		if (rs.uid === view.currentReplicaSetUid) continue;
+		if (!rs.hasName || !rs.hasUid || !rs.resourceVersion) continue;
+		if (rs.deletionTimestamp) continue;
+		if (!rs.templateAvailable) continue;
+		if (!isValidRevision(rs.rawRevision)) continue;
+		if ((uidCounts.get(rs.rawUid) ?? 0) !== 1) continue;
+		const rev = BigInt(rs.rawRevision);
+		if (rev >= currentRevision) continue;
+		if ((revCounts.get(rev) ?? 0) !== 1) continue;
+
+		targets.set(rs.uid, {
+			name: rs.name,
+			uid: rs.rawUid,
+			resourceVersion: rs.resourceVersion,
+			revision: rs.rawRevision
+		});
+	}
+
+	return targets;
 }

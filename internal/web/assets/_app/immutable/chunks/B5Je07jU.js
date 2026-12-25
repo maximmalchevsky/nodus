@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./CqcI_w6_.js";import{t as n}from"./BQn3x9a6.js";var r={name:`clock`,size:24,node:[[`circle`,{cx:`12`,cy:`12`,r:`10`}],[`path`,{d:`M12 6v6l4 2`}]]};r.node;var i=new Set([`$$slots`,`$$events`,`$$legacy`]);function a(a,o){let s=e(o,i);n(a,t(()=>s,{get icon(){return r}}))}export{a as t};

@@ -7,6 +7,8 @@
 		message?: string;
 		actionLabel?: string;
 		onAction?: () => void;
+		secondaryActionLabel?: string;
+		onSecondaryAction?: () => void;
 	}
 
 	let {
@@ -14,7 +16,9 @@
 		title,
 		message,
 		actionLabel,
-		onAction
+		onAction,
+		secondaryActionLabel,
+		onSecondaryAction
 	}: Props = $props();
 
 	let loc = $derived($localeStore);
@@ -79,9 +83,28 @@
 <div class="empty-state">
 	<div class="empty-state-title">{displayTitle}</div>
 	<p class="empty-state-desc">{displayMessage}</p>
-	{#if actionLabel && onAction}
-		<button class="btn btn-sm btn-primary" onclick={onAction}>
-			{actionLabel}
-		</button>
+	{#if (actionLabel && onAction) || (secondaryActionLabel && onSecondaryAction)}
+		<div class="empty-state-actions">
+			{#if actionLabel && onAction}
+				<button type="button" class="btn btn-sm btn-primary" onclick={onAction}>
+					{actionLabel}
+				</button>
+			{/if}
+			{#if secondaryActionLabel && onSecondaryAction}
+				<button type="button" class="btn btn-sm" onclick={onSecondaryAction}>
+					{secondaryActionLabel}
+				</button>
+			{/if}
+		</div>
 	{/if}
 </div>
+
+<style>
+	.empty-state-actions {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+</style>

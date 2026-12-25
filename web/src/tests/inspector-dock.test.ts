@@ -75,13 +75,14 @@ describe('Full-page Detail View & Railway Log Explorer', () => {
 		backBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 		expect(onClose).toHaveBeenCalledTimes(1);
 
-		// Tab list (Overview, Events, YAML, Logs)
+		// Tab list (Overview, Events, Timeline, YAML, Logs)
 		const tabItems = container.querySelectorAll('.tab-item');
-		expect(tabItems.length).toBe(4);
+		expect(tabItems.length).toBe(5);
 		expect(tabItems[0].textContent?.trim()).toBe('Обзор');
 		expect(tabItems[1].textContent?.trim()).toBe('Events');
-		expect(tabItems[2].textContent?.trim()).toBe('YAML');
-		expect(tabItems[3].textContent?.trim()).toBe('Логи');
+		expect(tabItems[2].textContent?.trim()).toBe('Таймлайн');
+		expect(tabItems[3].textContent?.trim()).toBe('YAML');
+		expect(tabItems[4].textContent?.trim()).toBe('Логи');
 
 		expect(tabItems[0].getAttribute('aria-selected')).toBe('true');
 		expect(tabItems[1].getAttribute('aria-selected')).toBe('false');
@@ -315,7 +316,7 @@ describe('Full-page Detail View & Railway Log Explorer', () => {
 		await new Promise((r) => setTimeout(r, 20));
 
 		// Feed lines: one normal line, one error line
-		onLinesCb({ lines: ['2026-11-13T10:00:00Z normal message', '2026-11-13T10:00:01Z error occurred'] });
+		onLinesCb({ lines: ['2026-11-13T10:00:00Z normal message', '2026-11-13T10:00:01Z ERROR: <error> occurred'] });
 		flushSync();
 
 		const rows = container.querySelectorAll('.log-row-main');
@@ -335,6 +336,10 @@ describe('Full-page Detail View & Railway Log Explorer', () => {
 		// Only 1 row visible (the error line)
 		const visibleRows = container.querySelectorAll('.log-row-main');
 		expect(visibleRows.length).toBe(1);
+		expect(visibleRows[0].parentElement?.dataset.severity).toBe('error');
+		const message = visibleRows[0].querySelector('.col-msg')!;
+		expect(message.textContent?.trim()).toBe('ERROR: <error> occurred');
+		expect([...message.querySelectorAll('mark')].map(mark => mark.textContent)).toEqual(['ERROR', 'error']);
 
 		// Clear search filter: the first row reappears and MUST STILL BE EXPANDED!
 		searchInput.value = '';

@@ -1,18 +1,27 @@
 <script lang="ts">
 	import { tick, type Snippet } from 'svelte';
 	import type { RawResource, ResourceKind } from '../../api/types';
+	import PodTerminal from './PodTerminal.svelte';
 	import OverviewTab from './OverviewTab.svelte';
 	import PortForwardTarget from '../resources/PortForwardTarget.svelte';
 	import EventsTab from './EventsTab.svelte';
+	import TimelineTab from './TimelineTab.svelte';
 	import YamlTab from './YamlTab.svelte';
+	import EnvironmentSwitch from './EnvironmentSwitch.svelte';
 	import PodLogsPanel from './PodLogsPanel.svelte';
 	import DeploymentLogsTab from './DeploymentLogsTab.svelte';
 	import DeploymentRolloutTab from './DeploymentRolloutTab.svelte';
-	import { localeStore, t } from '../../i18n';
+	import { isValidAccessNamespace } from '../../api/access';
+	import { isConcreteStorageNamespace } from '../../api/storage';
+	import { isValidUsageKind, isValidUsageNamespace } from '../../api/usage';
+	import { isValidNodeName } from '../../api/maintenance';
+	import { isTimelineKind } from '../../resources/resourceTimeline';
+	import type { InspectorTabName } from '../../stores/resourceTabs';
+	import { localeStore, t, tr } from '../../i18n';
 	import { formatAge } from '../../resources/schemaRegistry';
-	import { ArrowLeft, Maximize2, Minimize2, PanelBottomOpen, Pin, PinOff, Star, X } from '@lucide/svelte';
+	import { ArrowLeft, Bell, Maximize2, Minimize2, PanelBottomOpen, Pin, PinOff, Star, X } from '@lucide/svelte';
 
-	type InspectorTab = 'overview' | 'events' | 'yaml' | 'rollout' | 'logs';
+	type InspectorTab = InspectorTabName;
 
 	interface Props {
 		clusterId: string;
@@ -25,6 +34,8 @@
 		isFullscreen?: boolean;
 		isFavorite?: boolean;
 		isTabPinned?: boolean;
+		actionsEnabled?: boolean;
+		clusterProtected?: boolean;
 		onTabChange?: (tab: InspectorTab) => void;
 		onContainerChange?: (container: string) => void;
 		onLogModeChange?: (mode: 'current' | 'previous') => void;
@@ -36,6 +47,8 @@
 		onOpenBottomEvents?: () => void;
 		onClose?: () => void;
 		onRefreshNeeded?: () => void;
+		onOpenDraftPreview?: (draft: { yaml: string; uid: string; resourceVersion: string }) => void;
+		onClearDraftPreview?: () => void;
 		actions?: Snippet;
 	}
 
@@ -50,6 +63,8 @@
 		isFullscreen = false,
 		isFavorite = false,
 		isTabPinned = false,
+		actionsEnabled = false,
+		clusterProtected = false,
 		onTabChange,
 		onContainerChange,
 		onLogModeChange,
@@ -61,23 +76,58 @@
 		onOpenBottomEvents,
 		onClose,
 		onRefreshNeeded,
+		onOpenDraftPreview,
+		onClearDraftPreview,
 		actions
 	}: Props = $props();
 
 	let tabList = $derived<InspectorTab[]>(
 		kind === 'pods'
-			? ['overview', 'events', 'yaml', 'logs']
+			? ['overview', 'events', 'timeline', 'yaml', 'logs']
 			: kind === 'deployments'
-				? ['overview', 'events', 'yaml', 'rollout', 'logs']
-				: ['overview', 'events', 'yaml']
+				? ['overview', 'events', 'timeline', 'yaml', 'rollout', 'logs']
+				: kind === 'statefulsets'
+					? ['overview', 'events', 'timeline', 'yaml']
+					: ['overview', 'events', 'yaml']
 	);
 	let loc = $derived($localeStore);
+	let podAccessHref = $derived.by<string | null>(() => {
+		if (kind !== 'pods') return null;
+		const cid = clusterId.trim();
+		const ns = resource.metadata.namespace?.trim() || '';
+		const name = resource.metadata.name?.trim() || '';
+		if (!cid || !name || !isValidAccessNamespace(ns)) return null;
+		return `/c/${encodeURIComponent(cid)}/access?ns=${encodeURIComponent(ns)}&pod=${encodeURIComponent(name)}`;
+	});
+	let pvcStorageHref = $derived.by<string | null>(() => {
+		if (kind !== 'persistentvolumeclaims') return null;
+		const cid = clusterId.trim();
+		const ns = resource.metadata.namespace?.trim() || '';
+		const name = resource.metadata.name?.trim() || '';
+		if (!cid || !name || !isConcreteStorageNamespace(ns)) return null;
+		return `/c/${encodeURIComponent(cid)}/storage?ns=${encodeURIComponent(ns)}&claim=${encodeURIComponent(name)}`;
+	});
+	let usageHref = $derived.by<string | null>(() => {
+		if (!isValidUsageKind(kind)) return null;
+		const cid = clusterId.trim();
+		const ns = resource.metadata.namespace?.trim() || '';
+		const name = resource.metadata.name?.trim() || '';
+		if (!cid || !name || !isValidUsageNamespace(ns)) return null;
+		return `/c/${encodeURIComponent(cid)}/usage?ns=${encodeURIComponent(ns)}&kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}`;
+	});
+	let nodeMaintenanceHref = $derived.by<string | null>(() => {
+		if (kind !== 'nodes') return null;
+		const cid = clusterId.trim();
+		const name = resource.metadata.name?.trim() || '';
+		if (!cid || !isValidNodeName(name)) return null;
+		return `/c/${encodeURIComponent(cid)}/maintenance?node=${encodeURIComponent(name)}`;
+	});
 
 	let effectiveTab = $derived<InspectorTab>(
 		tabList.includes(activeTab) ? activeTab : 'overview'
 	);
 
-	let pendingFocusTab: 'events' | 'logs' | 'rollout' | null = null;
+	let pendingFocusTab: InspectorTab | null = null;
 	let lastIdentity = '';
 	let lastActiveTab: InspectorTab | null = null;
 
@@ -115,6 +165,12 @@
 		onTabChange?.('events');
 	}
 
+	function handleOpenTab(tab: InspectorTab) {
+		if (!tabList.includes(tab)) return;
+		pendingFocusTab = tab;
+		onTabChange?.(tab);
+	}
+
 	function handleOpenLogs(container: string, mode?: 'current' | 'previous') {
 		pendingFocusTab = 'logs';
 		onOpenLogs?.(container, mode);
@@ -150,31 +206,24 @@
 </script>
 
 <div class="detail-page-view" class:detail-console={kind === 'pods' || kind === 'nodes'} id="detail-view">
-	<!-- Full-width detail navigation header -->
 	<div class="detail-nav-header">
 		<div class="detail-breadcrumb-bar">
-			<button
-				type="button"
-				class="btn-back"
-				onclick={onClose}
-				title={isSidePane && !isFullscreen ? t(loc, 'closePanelEsc') : t(loc, 'backToListEsc')}
-			>
-				{#if isSidePane && !isFullscreen}
-					<X size={13} aria-hidden="true" />
-					<span>{t(loc, 'close')}</span>
-				{:else}
-					<ArrowLeft size={13} aria-hidden="true" />
-					<span>{t(loc, 'backToList')}</span>
-				{/if}
-			</button>
-			<span class="breadcrumb-sep">/</span>
-			<span class="breadcrumb-kind">{resource.kind || kind}</span>
-			<span class="breadcrumb-sep">/</span>
+			{#if !isSidePane || isFullscreen}
+				<button type="button" class="btn-back" onclick={onClose}
+					title={t(loc, 'backToListEsc')} aria-label={t(loc, 'backToList')}>
+					<ArrowLeft size={15} aria-hidden="true" />
+				</button>
+			{/if}
 			<h1 class="breadcrumb-title" title={resource.metadata.name}>
 				{resource.metadata.name}
 			</h1>
-			{#if onOpenBottomLogs || onOpenBottomEvents || onToggleTabPin || onToggleFavorite || onToggleFullscreen}
+			{#if kind === 'pods' || onOpenBottomLogs || onOpenBottomEvents || onToggleTabPin || onToggleFavorite || onToggleFullscreen}
 				<div class="detail-nav-actions">
+					{#if kind === 'pods' && resource.metadata.uid}
+						{#key JSON.stringify([clusterId, resource.metadata.uid])}
+							<PodTerminal {clusterId} {resource} />
+						{/key}
+					{/if}
 					{#if (kind === 'pods' || kind === 'deployments') && onOpenBottomLogs}
 						<button
 							type="button"
@@ -195,7 +244,7 @@
 							title={t(loc, 'openEventsBottom')}
 							aria-label={t(loc, 'openEventsBottom')}
 						>
-							<PanelBottomOpen size={13} aria-hidden="true" />
+							<Bell size={13} aria-hidden="true" />
 							<span>{t(loc, 'eventsDown')}</span>
 						</button>
 					{/if}
@@ -250,25 +299,60 @@
 					{/if}
 				</div>
 			{/if}
+			{#if isSidePane && !isFullscreen}
+				<button type="button" class="btn-back" onclick={onClose}
+					title={t(loc, 'closePanelEsc')} aria-label={t(loc, 'close')}>
+					<X size={15} aria-hidden="true" />
+				</button>
+			{/if}
 		</div>
 
 		<div class="detail-sub-meta">
+			<span>{resource.kind || kind}</span>
 			{#if resource.metadata.namespace}
 				<div class="detail-sub-item">
-					<span style="color: var(--text-dim);">namespace:</span>
+					<span>Namespace</span>
 					<span class="k8s-tag">{resource.metadata.namespace}</span>
 				</div>
 			{/if}
 			{#if kind !== 'pods' && kind !== 'nodes' && resource.metadata.uid}
 				<div class="detail-sub-item">
-					<span style="color: var(--text-dim);">uid:</span>
-					<span style="font-family: var(--font-mono); font-size: 11.5px;">{resource.metadata.uid}</span>
+					<span>UID</span>
+					<code>{resource.metadata.uid}</code>
 				</div>
 			{/if}
 			<div class="detail-sub-item">
-				<span style="color: var(--text-dim);">{t(loc, 'age')}:</span>
+				<span>{t(loc, 'age')}</span>
 				<span class="tabular-num">{formatAge(resource.metadata.creationTimestamp)}</span>
 			</div>
+			{#if podAccessHref}
+				<a class="detail-sub-item detail-sub-link" href={podAccessHref}>
+					{tr(loc, 'Доступ и политики', 'Access & policies')}
+				</a>
+			{/if}
+			{#if pvcStorageHref}
+				<a class="detail-sub-item detail-sub-link" href={pvcStorageHref}>
+					{tr(loc, 'Связи томов', 'Storage map')}
+				</a>
+			{/if}
+			{#if usageHref}
+				<a class="detail-sub-item detail-sub-link" href={usageHref}>
+					{tr(loc, 'Где используется', 'Used by')}
+				</a>
+			{/if}
+			{#if nodeMaintenanceHref}
+				<a class="detail-sub-item detail-sub-link" href={nodeMaintenanceHref}>
+					{tr(loc, 'Обслуживание узла', 'Node maintenance')}
+				</a>
+			{/if}
+			{#if kind !== 'secrets' && resource.metadata.namespace && resource.metadata.namespace !== '_cluster'}
+				<EnvironmentSwitch
+					{clusterId}
+					{kind}
+					namespace={resource.metadata.namespace}
+					name={resource.metadata.name}
+				/>
+			{/if}
 		</div>
 
 		{#if !(kind === 'deployments' && effectiveTab === 'rollout')}
@@ -303,6 +387,21 @@
 			>
 				{t(loc, 'tabEvents')}
 			</button>
+			{#if isTimelineKind(kind)}
+				<button
+					id="tab-timeline"
+					class="tab-item"
+					class:active={effectiveTab === 'timeline'}
+					role="tab"
+					aria-selected={effectiveTab === 'timeline'}
+					aria-controls="panel-timeline"
+					tabindex={effectiveTab === 'timeline' ? 0 : -1}
+					onclick={() => handleTabClick('timeline')}
+					onkeydown={(e) => handleTabKeydown(e, 'timeline')}
+				>
+					{t(loc, 'tabTimeline')}
+				</button>
+			{/if}
 			<button
 				id="tab-yaml"
 				class="tab-item"
@@ -377,18 +476,36 @@
 				{resource}
 				onOpenLogs={onOpenLogs ? handleOpenLogs : undefined}
 			/>
+		{:else if effectiveTab === 'timeline' && isTimelineKind(kind)}
+			<TimelineTab
+				{clusterId}
+				{kind}
+				{resource}
+				onOpenTab={onTabChange ? handleOpenTab : undefined}
+				onOpenLogs={onOpenLogs ? handleOpenLogs : undefined}
+			/>
 		{:else if effectiveTab === 'yaml'}
 			<YamlTab
 				{clusterId}
 				{kind}
+				apiVersion={resource.apiVersion}
+				resourceKindName={resource.kind}
 				namespace={resource.metadata.namespace}
 				name={resource.metadata.name}
+				resourceUid={resource.metadata.uid}
+				resourceVersion={resource.metadata.resourceVersion}
+				{actionsEnabled}
+				{clusterProtected}
+				{onOpenDraftPreview}
+				{onClearDraftPreview}
 			/>
 		{:else if effectiveTab === 'rollout' && kind === 'deployments'}
 			<DeploymentRolloutTab
 				{clusterId}
 				deployment={resource}
+				{actionsEnabled}
 				onOpenDeploymentLogs={onTabChange ? () => handleTabClick('logs') : undefined}
+				onRefreshDeployment={onRefreshNeeded}
 			/>
 		{:else if effectiveTab === 'logs' && kind === 'pods'}
 			{#key JSON.stringify([clusterId,resource.metadata.namespace,resource.metadata.name,resource.metadata.uid])}
@@ -401,24 +518,67 @@
 </div>
 
 <style>
-	.detail-console .btn-back {
+	.detail-page-view {
+		container-type: inline-size;
+	}
+
+	.detail-breadcrumb-bar {
+		flex-wrap: nowrap;
+		gap: 4px;
+	}
+
+	.breadcrumb-title {
+		flex: 1;
+		font-size: 15px;
+		line-height: 1.4;
+	}
+
+	.detail-nav-actions {
+		gap: 2px;
+	}
+
+	.detail-nav-actions .hdr-btn, .btn-back {
+		min-width: 28px;
+		height: 28px;
+		justify-content: center;
+		padding: 0 6px;
+	}
+
+	.btn-back {
 		background: transparent;
 		border-color: transparent;
-		padding: 3px 8px 3px 4px;
-		margin-left: -4px;
-		color: var(--text-muted);
-		transition: background-color 0.12s ease, color 0.12s ease;
+		flex-shrink: 0;
 	}
 
-	.detail-console .btn-back:hover {
-		background: var(--bg-hover);
-		color: var(--text-bright);
-	}
-
-	.detail-console .btn-back:focus-visible {
+	.btn-back:focus-visible {
 		outline: 2px solid var(--focus-color);
-		outline-offset: 1px;
-		background: var(--bg-hover);
-		color: var(--text-bright);
+	}
+
+	.detail-sub-meta {
+		gap: 4px 14px;
+	}
+
+	.detail-sub-item > :last-child {
+		color: var(--text);
+		min-width: 0;
+	}
+
+	.detail-sub-link:focus-visible {
+		outline: 2px solid var(--focus-color);
+		outline-offset: 2px;
+		border-radius: 2px;
+		text-decoration: underline;
+	}
+
+	@container (max-width: 540px) {
+		.detail-nav-actions span { display: none; }
+		.detail-tabs-row { gap: 14px; }
+	}
+
+	@container (max-width: 410px) {
+		.detail-nav-header { padding: 8px 12px 0; }
+		.breadcrumb-title { font-size: 13px; }
+		.detail-nav-actions { gap: 0; }
+		.detail-sub-meta { gap: 4px 10px; }
 	}
 </style>

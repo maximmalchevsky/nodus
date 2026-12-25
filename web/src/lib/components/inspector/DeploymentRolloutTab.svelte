@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { AlertTriangle, RefreshCw } from '@lucide/svelte';
+	import { AlertTriangle, RefreshCw, RotateCcw } from '@lucide/svelte';
 	import type { RawResource } from '../../api/types';
+	import type { WorkloadReplicaSetRef } from '../../api/workloadActions';
 	import {
 		fetchBoundedNamespaceResources,
 		formatRelationError,
@@ -10,18 +11,29 @@
 	} from '../../resources/deploymentRelations';
 	import {
 		buildDeploymentRolloutView,
+		computeRollbackTargets,
+		isDeploymentPaused,
 		type DeploymentRolloutView
 	} from '../../resources/deploymentRollout';
 	import { formatAge } from '../../resources/schemaRegistry';
 	import { localeStore, tr, type AppLocale } from '../../i18n';
+	import WorkloadActionDialog from '../resources/WorkloadActionDialog.svelte';
 
 	interface Props {
 		clusterId: string;
 		deployment: RawResource;
+		actionsEnabled?: boolean;
 		onOpenDeploymentLogs?: () => void;
+		onRefreshDeployment?: () => void;
 	}
 
-	let { clusterId, deployment, onOpenDeploymentLogs }: Props = $props();
+	let {
+		clusterId,
+		deployment,
+		actionsEnabled = false,
+		onOpenDeploymentLogs,
+		onRefreshDeployment
+	}: Props = $props();
 	let loc = $derived($localeStore);
 
 	let loading = $state(true);
@@ -169,6 +181,87 @@
 			: null
 	);
 
+	let deploymentPaused = $derived(isDeploymentPaused(deployment));
+	let rollbackTargets = $derived(
+		actionsEnabled
+			? computeRollbackTargets(view, deployment, { replicaSetsTruncated: rsData?.truncated })
+			: new Map<string, WorkloadReplicaSetRef>()
+	);
+
+	let activeRollback = $state<{
+		clusterId: string;
+		namespace: string;
+		name: string;
+		uid: string;
+		rsUid: string;
+		snapshot: WorkloadReplicaSetRef;
+		accepted: boolean;
+	} | null>(null);
+
+	let currentIdentity = $derived(
+		`${clusterId}:${deployment.metadata?.namespace || ''}:${deployment.metadata?.name || ''}:${deployment.metadata?.uid || ''}`
+	);
+
+	$effect(() => {
+		const id = currentIdentity;
+		const enabled = actionsEnabled;
+		untrack(() => {
+			if (!activeRollback) return;
+			const activeId = `${activeRollback.clusterId}:${activeRollback.namespace}:${activeRollback.name}:${activeRollback.uid}`;
+			if (id !== activeId || (!enabled && !activeRollback.accepted)) {
+				activeRollback = null;
+			}
+		});
+	});
+
+	let resolvedRollback = $derived.by(() => {
+		if (!activeRollback) return null;
+		const eligibleRef = rollbackTargets.get(activeRollback.rsUid);
+		if (eligibleRef) {
+			return { replicaSet: eligibleRef, targetEligible: actionsEnabled };
+		}
+		const liveRs = view.replicaSets.find(
+			(r) => r.hasUid && r.rawUid === activeRollback!.rsUid && r.hasName
+		);
+		if (liveRs) {
+			return {
+				replicaSet: {
+					name: liveRs.name,
+					uid: liveRs.rawUid,
+					resourceVersion: liveRs.resourceVersion,
+					revision: liveRs.revision
+				},
+				targetEligible: false
+			};
+		}
+		return { replicaSet: activeRollback.snapshot, targetEligible: false };
+	});
+
+	function openRollback(ref: WorkloadReplicaSetRef) {
+		if (!actionsEnabled || !rollbackTargets.has(ref.uid)) return;
+		const ns = deployment.metadata?.namespace || '';
+		const name = deployment.metadata?.name || '';
+		const uid = deployment.metadata?.uid || '';
+		if (!clusterId || !ns || !name || !uid) return;
+		activeRollback = {
+			clusterId,
+			namespace: ns,
+			name,
+			uid,
+			rsUid: ref.uid,
+			snapshot: ref,
+			accepted: false
+		};
+	}
+
+	function handleRollbackAccepted() {
+		if (activeRollback) {
+			activeRollback = { ...activeRollback, accepted: true };
+		}
+		void refreshRollout(true);
+		onRefreshDeployment?.();
+	}
+
 	onDestroy(() => {
 		requestGeneration++;
 		if (abortController) {
@@ -181,7 +274,11 @@
 <div class="overview-scroll rollout-scroll">
 	<div class="rollout-header-bar">
 		<div class="rollout-header-meta">
-			<span class="rollout-title">{tr(loc, 'Rollout Deployment (только чтение)', 'Deployment Rollout (read-only)')}</span>
+			<span class="rollout-title">
+				{actionsEnabled
+					? tr(loc, 'Rollout Deployment', 'Deployment Rollout')
+					: tr(loc, 'Rollout Deployment (только чтение)', 'Deployment Rollout (read-only)')}
+			</span>
 			{#if fetchedAt}
 				<span class="rollout-sep" aria-hidden="true">·</span>
 				<span class="tabular-num rollout-snapshot">{tr(loc, 'снимок', 'snapshot')} {formatSnapshotTime(fetchedAt, loc)}</span>
@@ -229,7 +326,7 @@
 		<div class="section-title">
 			<span>{tr(loc, 'Состояние Deployment', 'Deployment Status')}</span>
 			<span class="rollout-title-meta">
-				rev {view.deploymentRevision || tr(loc, 'не указана', 'not specified')}
+				rev {view.deploymentRevision || tr(loc, 'не указана', 'not specified')}{#if actionsEnabled && deploymentPaused}{' '}· <span class="status-warn">{tr(loc, 'приостановлен — откат недоступен', 'paused — rollback unavailable')}</span>{/if}
 			</span>
 		</div>
 		<table class="kv-table">
@@ -388,6 +485,24 @@
 										{#if group.available !== null}
 											<span class="rollout-sep" aria-hidden="true">·</span>
 											<span>available: {group.available}</span>
+										{/if}
+										{#if actionsEnabled}
+											{@const rollbackRef = rollbackTargets.get(group.uid)}
+											{#if rollbackRef}
+												<button
+													type="button"
+													class="hdr-btn rollout-rollback-btn"
+													aria-label={tr(
+														loc,
+														`Откатить к ${rollbackRef.name} (rev ${rollbackRef.revision})`,
+														`Roll back to ${rollbackRef.name} (rev ${rollbackRef.revision})`
+													)}
+													onclick={() => openRollback(rollbackRef)}
+												>
+													<RotateCcw size={12} aria-hidden="true" />
+													<span>{tr(loc, 'Откатить', 'Rollback')}</span>
+												</button>
+											{/if}
 										{/if}
 									</div>
 								</div>
@@ -606,6 +721,22 @@
 	</section>
 </div>
 
+{#if activeRollback && resolvedRollback}
+	<WorkloadActionDialog
+		clusterId={activeRollback.clusterId}
+		action="rollback"
+		source={deployment}
+		replicaSet={resolvedRollback.replicaSet}
+		targetEligible={resolvedRollback.targetEligible}
+		onClose={() => (activeRollback = null)}
+		onAccepted={handleRollbackAccepted}
+		onRefresh={() => {
+			void refreshRollout(true);
+			onRefreshDeployment?.();
+		}}
+	/>
+{/if}
+
 <style>
 	.rollout-scroll {
 		gap: 14px;
@@ -785,9 +916,17 @@
 	.rollout-rs-counts {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: baseline;
+		align-items: center;
 		gap: 4px 6px;
 		font-size: 12px;
+	}
+
+	.rollout-rollback-btn {
+		margin-left: 6px;
+		height: 24px;
+		padding: 0 8px;
+		font-size: 11.5px;
+		gap: 4px;
 	}
 
 	.rollout-rs-meta,

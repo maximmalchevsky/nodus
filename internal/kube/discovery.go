@@ -224,6 +224,12 @@ func (c *K8sClient) ResolveGeneric(ctx context.Context, t ResourceTarget, verb, 
 			return DiscoveredResource{}, err
 		}
 		for _, d := range catalog.Resources {
+			if d.Group == t.Group && d.Resource == t.Resource && d.Version != t.Version {
+				d, _, err = c.resolveCustom(ctx, t, verb)
+				if err != nil {
+					return DiscoveredResource{}, err
+				}
+			}
 			if d.ResourceTarget == t {
 				if !hasVerb(d, verb) {
 					return d, security.NewAPIError(400, security.ErrCodeInvalidRequest, "Operation is not supported by this API resource")

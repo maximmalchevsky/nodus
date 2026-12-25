@@ -22,6 +22,10 @@ func main() {
 	secureCookie := flag.Bool("secure-cookie", false, "Require HTTPS Secure attribute for session cookie")
 	resourceActions := flag.Bool("enable-resource-actions", false, "Enable opt-in Kubernetes resource actions")
 
+	helmBinary := flag.String("helm-binary", "", "Absolute path to Helm 4 for opt-in rollback and uninstall (requires --enable-resource-actions)")
+	prometheusService := flag.String("prometheus-service", "", "Optional cluster-local Prometheus service locator (namespace/service:port) queried via each cluster's Kubernetes API proxy")
+	lokiService := flag.String("loki-service", "", "Optional cluster-local Loki service locator (namespace/service:port) queried via each cluster's Kubernetes API proxy")
+	enableExec := flag.Bool("enable-exec", false, "Allow interactive Pod terminals (loopback only)")
 	enableForward := flag.Bool("enable-port-forward", false, "Enable native localhost Kubernetes port-forward")
 	firstPort := flag.Uint("port-forward-first-port", portforward.DefaultFirstPort, "First local port in the port-forward pool")
 	lastPort := flag.Uint("port-forward-last-port", portforward.DefaultLastPort, "Last local port in the port-forward pool")
@@ -38,6 +42,10 @@ func main() {
 		MountsDir:             *mountsDir,
 		IsSecureCookie:        *secureCookie,
 		EnableResourceActions: *resourceActions,
+		HelmBinary:            *helmBinary,
+		PrometheusService:     *prometheusService,
+		LokiService:           *lokiService,
+		EnableExec:            *enableExec,
 		EnablePortForward:     *enableForward,
 		PortForwardConfig:     portforward.Config{FirstPort: uint16(*firstPort), LastPort: uint16(*lastPort)},
 	}

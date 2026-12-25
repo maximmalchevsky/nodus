@@ -143,6 +143,10 @@ func editResourcePatch(ctx context.Context, client rest.Interface, m *ActionMani
 }
 
 func (c *K8sClient) PreviewResourceEdit(ctx context.Context, m *ActionManifest) (WorkloadPreview, error) {
+	return c.PreviewResourceEditWithVersion(ctx, m, "", "")
+}
+
+func (c *K8sClient) PreviewResourceEditWithVersion(ctx context.Context, m *ActionManifest, expectedUID, expectedResourceVersion string) (WorkloadPreview, error) {
 	var out WorkloadPreview
 	if m == nil || m.intent.Action != "edit" {
 		return out, workloadInvalid("An edit manifest is required")
@@ -154,6 +158,12 @@ func (c *K8sClient) PreviewResourceEdit(ctx context.Context, m *ActionManifest) 
 	before, version, err := readEditableResource(ctx, client, m)
 	if err != nil {
 		return out, err
+	}
+	if expectedUID != "" && expectedUID != version.UID {
+		return out, workloadConflict()
+	}
+	if expectedResourceVersion != "" && expectedResourceVersion != version.ResourceVersion {
+		return out, workloadConflict()
 	}
 	body, err := buildResourceEditPatch(m, before, version)
 	if err != nil {

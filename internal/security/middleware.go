@@ -36,7 +36,7 @@ func (g *SecurityGuard) HostGuard() fiber.Handler {
 				}
 			}
 			if !matched {
-				return SendAPIError(c, NewAPIError(http.StatusForbidden, ErrCodeForbidden, "Host not allowed"))
+				return SendAPIError(c, NewAPIErrorWithSource(http.StatusForbidden, ErrCodeForbidden, "Host not allowed", ErrorSourceNodus))
 			}
 		}
 		return c.Next()
@@ -61,7 +61,7 @@ func (g *SecurityGuard) CSRFAndOriginGuard() fiber.Handler {
 		// Sec-Fetch-Site check
 		fetchSite := c.Get("Sec-Fetch-Site")
 		if strings.EqualFold(fetchSite, "cross-site") {
-			return SendAPIError(c, NewAPIError(http.StatusForbidden, ErrCodeForbidden, "Cross-site request rejected"))
+			return SendAPIError(c, NewAPIErrorWithSource(http.StatusForbidden, ErrCodeForbidden, "Cross-site request rejected", ErrorSourceNodus))
 		}
 
 		method := c.Method()
@@ -76,7 +76,7 @@ func (g *SecurityGuard) CSRFAndOriginGuard() fiber.Handler {
 		origin := c.Get("Origin")
 		if origin != "" {
 			if !g.IsOriginAllowed(origin) {
-				return SendAPIError(c, NewAPIError(http.StatusForbidden, ErrCodeForbidden, "Origin not allowed"))
+				return SendAPIError(c, NewAPIErrorWithSource(http.StatusForbidden, ErrCodeForbidden, "Origin not allowed", ErrorSourceNodus))
 			}
 		}
 
@@ -85,11 +85,11 @@ func (g *SecurityGuard) CSRFAndOriginGuard() fiber.Handler {
 		csrfToken := c.Get("X-CSRF-Token")
 
 		if sessionCookie == "" || csrfToken == "" {
-			return SendAPIError(c, NewAPIError(http.StatusForbidden, ErrCodeForbidden, "Missing session or CSRF token"))
+			return SendAPIError(c, NewAPIErrorWithSource(http.StatusForbidden, ErrCodeForbidden, "Missing session or CSRF token", ErrorSourceSession))
 		}
 
 		if !g.cfg.Sessions.ValidateCSRF(sessionCookie, csrfToken) {
-			return SendAPIError(c, NewAPIError(http.StatusForbidden, ErrCodeForbidden, "Invalid CSRF token"))
+			return SendAPIError(c, NewAPIErrorWithSource(http.StatusForbidden, ErrCodeForbidden, "Invalid CSRF token", ErrorSourceSession))
 		}
 
 		return c.Next()

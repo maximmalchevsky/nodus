@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 import type { RawResource, ResourceKind } from '../api/types';
 import { localeStore, tr, type AppLocale } from '../i18n';
-import { calculatePodRestarts, calculatePodStatus } from './schemaRegistry';
+import { calculatePodRestarts, calculatePodStatus, podStatusLabel } from './schemaRegistry';
 import { ingressRelations, selectedServicePods, serviceSelector } from './networkRelations';
 
 export type TopologyNodeKind = 'ingress' | 'service' | 'deployment' | 'replicaset' | 'pod';
@@ -271,7 +271,7 @@ export function buildTopologyGraph(input: BuildTopologyInput): TopologyGraph {
 			name: pod.metadata.name,
 			namespace: ns,
 			uid: pod.metadata.uid || '',
-			statusText: st.status,
+			statusText: podStatusLabel(st),
 			statusTone: tone,
 			meta: restarts > 0 ? `${ns} · ↺ ${restarts}` : ns,
 			href: itemHref(clusterId, 'pods', ns, pod.metadata.name),
@@ -548,33 +548,30 @@ export function buildTopologyGraph(input: BuildTopologyInput): TopologyGraph {
 }
 
 export function getConnectedSubgraph(
-	graph: TopologyGraph,
-	rootNodeId: string | null
+	graph: Pick<TopologyGraph, 'nodes' | 'edges'>,
+	roots: string | string[] | null
 ): { nodeIds: Set<string>; edgeIds: Set<string> } {
-	if (!rootNodeId) {
+	if (!roots) {
 		return {
 			nodeIds: new Set(graph.nodes.map((n) => n.id)),
 			edgeIds: new Set(graph.edges.map((e) => e.id))
 		};
 	}
-	const nodeIds = new Set<string>([rootNodeId]);
+	const nodeIds = new Set(typeof roots === 'string' ? [roots] : roots);
 	const edgeIds = new Set<string>();
+	const adjacent = new Map<string, TopologyEdge[]>();
+	for (const node of graph.nodes) adjacent.set(node.id, []);
+	for (const edge of graph.edges) {
+		adjacent.get(edge.fromId)?.push(edge);
+		adjacent.get(edge.toId)?.push(edge);
+	}
 
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const edge of graph.edges) {
-			if (nodeIds.has(edge.fromId) && !nodeIds.has(edge.toId)) {
-				nodeIds.add(edge.toId);
-				changed = true;
-			}
-			if (nodeIds.has(edge.toId) && !nodeIds.has(edge.fromId)) {
-				nodeIds.add(edge.fromId);
-				changed = true;
-			}
-			if (nodeIds.has(edge.fromId) && nodeIds.has(edge.toId)) {
-				edgeIds.add(edge.id);
-			}
+	// Set iteration visits newly discovered neighbours once, even for overlapping matches.
+	for (const id of nodeIds) {
+		for (const edge of adjacent.get(id) ?? []) {
+			edgeIds.add(edge.id);
+			nodeIds.add(edge.fromId);
+			nodeIds.add(edge.toId);
 		}
 	}
 	return { nodeIds, edgeIds };

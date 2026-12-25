@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { api, ApiClientError, request } from '$lib/api/client';
+	import { isValidAccessNamespace } from '$lib/api/access';
 	import type { RawResource } from '$lib/api/types';
 	import {
 		activeClusterId,
@@ -47,7 +48,9 @@
 	let filterMode = $state<'all' | 'traffic' | 'workloads'>('all');
 	let searchQuery = $state('');
 	let selectedNodeId = $state<string | null>(null);
-	let zoom = $state(1);
+	let canvasWidth = $state(0);
+	let zoomOverride = $state<number | null>(null);
+	let canvas: HTMLDivElement;
 
 	let abortController: AbortController | null = null;
 	let requestGen = 0;
@@ -242,17 +245,12 @@
 		const matching = baseNodes.filter(
 			(n) => n.name.toLowerCase().includes(q) || n.namespace.toLowerCase().includes(q)
 		);
-		const keepNodeIds = new Set<string>();
-		const keepEdgeIds = new Set<string>();
-		const subGraphInput: TopologyGraph = { ...graph, nodes: baseNodes, edges: baseEdges };
-		for (const m of matching) {
-			const sub = getConnectedSubgraph(subGraphInput, m.id);
-			sub.nodeIds.forEach((id) => keepNodeIds.add(id));
-			sub.edgeIds.forEach((id) => keepEdgeIds.add(id));
-		}
-
-		const keptNodes = baseNodes.filter((n) => keepNodeIds.has(n.id));
-		const keptEdges = baseEdges.filter((e) => keepEdgeIds.has(e.id));
+		const { nodeIds, edgeIds } = getConnectedSubgraph(
+			{ nodes: baseNodes, edges: baseEdges },
+			matching.map((node) => node.id)
+		);
+		const keptNodes = baseNodes.filter((n) => nodeIds.has(n.id));
+		const keptEdges = baseEdges.filter((e) => edgeIds.has(e.id));
 		return {
 			nodes: layoutTopologyNodes(keptNodes, keptEdges),
 			edges: keptEdges
@@ -260,20 +258,22 @@
 	});
 
 	let activeHighlight = $derived.by(() => {
-		if (!selectedNodeId || !graph) return null;
-		return getConnectedSubgraph(
-			{
-				...graph,
-				nodes: filteredNodesAndEdges.nodes,
-				edges: filteredNodesAndEdges.edges
-			},
-			selectedNodeId
-		);
+		if (!selectedNode || !graph || !linkedIds.has(selectedNode.id)) return null;
+		return getConnectedSubgraph(filteredNodesAndEdges, selectedNode.id);
 	});
 
 	let selectedNode = $derived(
 		selectedNodeId ? filteredNodesAndEdges.nodes.find((n) => n.id === selectedNodeId) || null : null
 	);
+
+	let selectedPodAccessHref = $derived.by<string | null>(() => {
+		if (!selectedNode || selectedNode.kind !== 'pod' || selectedNode.missing) return null;
+		const cid = clusterId.trim();
+		const ns = selectedNode.namespace?.trim() || '';
+		const name = selectedNode.name?.trim() || '';
+		if (!cid || !name || !isValidAccessNamespace(ns)) return null;
+		return `/c/${encodeURIComponent(cid)}/access?ns=${encodeURIComponent(ns)}&pod=${encodeURIComponent(name)}`;
+	});
 
 	let selectedNodeEdges = $derived.by(() => {
 		if (!selectedNode) return { incoming: [] as TopologyEdge[], outgoing: [] as TopologyEdge[] };
@@ -285,12 +285,31 @@
 
 	let nodeById = $derived(new Map(filteredNodesAndEdges.nodes.map((n) => [n.id, n])));
 
-	let svgBounds = $derived.by(() => {
-		let maxY = 240;
-		for (const n of filteredNodesAndEdges.nodes) {
-			if (n.y + 84 > maxY) maxY = n.y + 84;
-		}
-		return { width: 960, height: maxY };
+	const linkedIds = $derived(new Set(filteredNodesAndEdges.edges.flatMap(e => [e.fromId, e.toId])));
+	const linked = $derived(filteredNodesAndEdges.nodes.filter(n => linkedIds.has(n.id)));
+	const standalone = $derived(filteredNodesAndEdges.nodes.filter(n => !linkedIds.has(n.id)));
+	const nodeWidth = 232;
+	const nodeHeight = 64;
+	const svgBounds = $derived.by(() => {
+		const left = linked.length ? Math.min(...linked.map(n => n.x)) : 0;
+		const right = Math.max(...linked.map(n => n.x), left);
+		const bottom = Math.max(...linked.map(n => n.y), 0);
+		return { x: left - 20, width: right - left + nodeWidth + 40, height: bottom + nodeHeight + 24 };
+	});
+	const zoom = $derived(zoomOverride ?? Math.min(1, Math.max(0.8, canvasWidth / svgBounds.width)));
+
+	function shortName(name: string) {
+		return name.length <= 27 ? name : `${name.slice(0, 15)}…${name.slice(-11)}`;
+	}
+
+	async function selectNode(id: string | null) {
+		selectedNodeId = id;
+		await tick();
+		canvas?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+	}
+
+	$effect(() => {
+		if (selectedNodeId && !selectedNode) selectedNodeId = null;
 	});
 
 	let permissionIssues = $derived.by(() => {
@@ -397,7 +416,7 @@
 						aria-pressed={filterMode === 'traffic'}
 						onclick={() => (filterMode = 'traffic')}
 					>
-						Ingress / Service
+						{tr(loc, 'Сеть', 'Network')}
 					</button>
 					<button
 						type="button"
@@ -406,7 +425,7 @@
 						aria-pressed={filterMode === 'workloads'}
 						onclick={() => (filterMode = 'workloads')}
 					>
-						ownerReferences
+						{tr(loc, 'Владельцы', 'Owners')}
 					</button>
 				</div>
 
@@ -414,7 +433,7 @@
 					<Search size={13} style="color:var(--text-muted); margin-right:6px;" />
 					<input
 						type="search"
-						placeholder={tr(loc, 'Фильтр узлов…', 'Filter nodes…')}
+						placeholder={tr(loc, 'Имя или namespace', 'Name or namespace')}
 						aria-label={tr(loc, 'Поиск узла на карте связей', 'Search node on topology graph')}
 						bind:value={searchQuery}
 					/>
@@ -425,27 +444,35 @@
 					{/if}
 				</div>
 
-				<button
-					type="button"
-					class="hdr-btn hdr-btn-quiet"
-					aria-label={tr(loc, 'Уменьшить масштаб', 'Zoom out')}
-					onclick={() => (zoom = Math.max(0.65, Number((zoom - 0.15).toFixed(2))))}
-				>
-					<ZoomOut size={13} aria-hidden="true" />
-				</button>
-				<button
-					type="button"
-					class="hdr-btn hdr-btn-quiet"
-					aria-label={tr(loc, 'Увеличить масштаб', 'Zoom in')}
-					onclick={() => (zoom = Math.min(1.5, Number((zoom + 0.15).toFixed(2))))}
-				>
-					<ZoomIn size={13} aria-hidden="true" />
-				</button>
+				<div class="zoom-controls">
+					<button
+						type="button"
+						class="hdr-btn hdr-btn-quiet"
+						aria-label={tr(loc, 'Уменьшить масштаб', 'Zoom out')}
+						disabled={!linked.length || zoom <= 0.65}
+						onclick={() => (zoomOverride = Math.max(0.65, Number((zoom - 0.15).toFixed(2))))}
+					>
+						<ZoomOut size={13} aria-hidden="true" />
+					</button>
+					<button class="hdr-btn hdr-btn-quiet zoom-reset" type="button" disabled={!linked.length}
+						title={tr(loc, 'Вернуть автоматический масштаб', 'Reset to automatic zoom')}
+						onclick={() => (zoomOverride = null)}>{Math.round(zoom * 100)}%</button>
+					<button
+						type="button"
+						class="hdr-btn hdr-btn-quiet"
+						aria-label={tr(loc, 'Увеличить масштаб', 'Zoom in')}
+						disabled={!linked.length || zoom >= 1.5}
+						onclick={() => (zoomOverride = Math.min(1.5, Number((zoom + 0.15).toFixed(2))))}
+					>
+						<ZoomIn size={13} aria-hidden="true" />
+					</button>
+				</div>
 
 				<button
 					type="button"
 					class="hdr-btn hdr-btn-quiet"
 					disabled={loading}
+					aria-label={tr(loc, 'Обновить', 'Refresh')}
 					onclick={() => void loadTopology()}
 				>
 					<RefreshCw size={13} class={loading ? 'spinning' : ''} aria-hidden="true" />
@@ -454,12 +481,18 @@
 			</div>
 		</div>
 
-		<div class="topology-legend" aria-label={tr(loc, 'Типы связей', 'Relation types')}>
-			<span><i class="legend-line" style="background: var(--accent);"></i> Ingress → Service</span>
-			<span><i class="legend-line" style="background: var(--status-running);"></i> EndpointSlice (ready)</span>
-			<span><i class="legend-line" style="background: var(--status-warn);"></i> EndpointSlice (not-ready) / Selector</span>
-			<span><i class="legend-line legend-dashed"></i> ownerReferences</span>
-		</div>
+		{#if linked.length}
+			<div class="topology-legend" aria-label={tr(loc, 'Типы связей', 'Relation types')}>
+				{#if filterMode !== 'workloads'}
+					<span><i class="legend-line" style="background: var(--accent);"></i> Ingress → Service</span>
+					<span><i class="legend-line" style="background: var(--status-running);"></i> EndpointSlice (ready)</span>
+					<span><i class="legend-line" style="background: var(--status-warn);"></i> EndpointSlice (not-ready) / Selector</span>
+				{/if}
+				{#if filterMode !== 'traffic'}
+					<span><i class="legend-line legend-dashed"></i> ownerReferences</span>
+				{/if}
+			</div>
+		{/if}
 	</div>
 
 	{#if permissionIssues.length > 0 || truncatedNotice}
@@ -477,7 +510,7 @@
 	{/if}
 
 	<div class="topology-workspace">
-		<div class="topology-canvas-scroll">
+		<div class="topology-canvas-scroll" bind:this={canvas} bind:clientWidth={canvasWidth}>
 			{#if loading && !graph}
 				<div class="topology-state">{tr(loc, 'Построение карты связей…', 'Building topology graph…')}</div>
 			{:else if filteredNodesAndEdges.nodes.length === 0}
@@ -486,90 +519,110 @@
 					<div>{tr(loc, 'Нет узлов для отображения в текущей области или по фильтру.', 'No nodes to display in the current scope or filter.')}</div>
 				</div>
 			{:else}
-				<svg
-					class="topology-svg"
-					viewBox={`0 0 ${svgBounds.width} ${svgBounds.height}`}
-					style={`width: ${Math.round(svgBounds.width * zoom)}px; height: ${Math.round(svgBounds.height * zoom)}px;`}
-					role="img"
-					aria-label={tr(loc, 'Граф связей Kubernetes', 'Kubernetes topology graph')}
-				>
-					<defs>
-						<marker id="topo-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-							<path d="M 0 0 L 6 3 L 0 6 z" fill="currentColor" />
-						</marker>
-					</defs>
-
-					<!-- Edges -->
-					<g class="topology-edges">
-						{#each filteredNodesAndEdges.edges as edge (edge.id)}
-							{@const from = nodeById.get(edge.fromId)}
-							{@const to = nodeById.get(edge.toId)}
-							{#if from && to}
-								{@const x1 = from.x + 220}
-								{@const y1 = from.y + 28}
-								{@const x2 = to.x}
-								{@const y2 = to.y + 28}
-								{@const cx = (x1 + x2) / 2}
-								{@const dimmed = activeHighlight !== null && !activeHighlight.edgeIds.has(edge.id)}
-								<path
-									d={`M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`}
-									fill="none"
-									stroke={edgeStrokeColor(edge)}
-									stroke-width={dimmed ? 1.2 : 1.8}
-									stroke-dasharray={edge.unverified ? '2 3' : edge.kind === 'owner-ref' || edge.kind === 'service-selector' ? '5 3' : undefined}
-									opacity={dimmed ? 0.22 : edge.unverified ? 0.65 : 0.9}
-								>
-									<title>{edge.label}</title>
-								</path>
-							{/if}
-						{/each}
-					</g>
-
-					<!-- Nodes -->
-					<g class="topology-nodes">
-						{#each filteredNodesAndEdges.nodes as node (node.id)}
-							{@const isSelected = selectedNodeId === node.id}
-							{@const dimmed = activeHighlight !== null && !activeHighlight.nodeIds.has(node.id)}
-							<g
-								transform={`translate(${node.x}, ${node.y})`}
-								class="topology-node"
-								class:selected={isSelected}
-								opacity={dimmed ? 0.35 : 1}
-								role="button"
-								tabindex="0"
-								aria-label={`${kindDisplay(node.kind)} ${node.name}: ${node.statusText}`}
-								aria-pressed={isSelected}
-								onclick={() => (selectedNodeId = selectedNodeId === node.id ? null : node.id)}
-								onkeydown={(e) => {
-									if (e.key === 'Enter' || e.key === ' ') {
-										e.preventDefault();
-										selectedNodeId = selectedNodeId === node.id ? null : node.id;
-									}
-								}}
-							>
-								<rect
-									x="0"
-									y="0"
-									width="220"
-									height="56"
-									rx="5"
-									fill={isSelected ? 'var(--bg-selected)' : 'var(--bg-card)'}
-									stroke={isSelected ? 'var(--accent)' : node.missing ? 'var(--status-warn)' : 'var(--border)'}
-									stroke-width={isSelected ? 1.8 : 1}
-									stroke-dasharray={node.missing ? '4 2' : undefined}
-								/>
-								<circle cx="14" cy="18" r="4" fill={nodeToneColor(node.statusTone)} />
-								<text x="24" y="21" class="topo-node-kind">{kindDisplay(node.kind)}</text>
-								<text x="14" y="37" class="topo-node-name">
-									{node.name.length > 24 ? `${node.name.slice(0, 23)}…` : node.name}
-								</text>
-								<text x="14" y="49" class="topo-node-status">
-									{node.statusText.length > 28 ? `${node.statusText.slice(0, 27)}…` : node.statusText}
-								</text>
+				{#if linked.length}
+					<div class="graph-scroll">
+						<svg
+							class="topology-svg"
+							viewBox={`${svgBounds.x} 0 ${svgBounds.width} ${svgBounds.height}`}
+							style={`width: ${Math.round(svgBounds.width * zoom)}px; height: ${Math.round(svgBounds.height * zoom)}px;`}
+							role="group"
+							aria-label={tr(loc, 'Граф связей Kubernetes', 'Kubernetes topology graph')}
+						>
+							<!-- Edges -->
+							<g class="topology-edges">
+								{#each filteredNodesAndEdges.edges as edge (edge.id)}
+									{@const from = nodeById.get(edge.fromId)}
+									{@const to = nodeById.get(edge.toId)}
+									{#if from && to}
+										{@const x1 = from.x + nodeWidth}
+										{@const y1 = from.y + nodeHeight / 2}
+										{@const x2 = to.x}
+										{@const y2 = to.y + nodeHeight / 2}
+										{@const cx = (x1 + x2) / 2}
+										{@const dimmed = activeHighlight !== null && !activeHighlight.edgeIds.has(edge.id)}
+										<path
+											d={`M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`}
+											fill="none"
+											stroke={edgeStrokeColor(edge)}
+											stroke-width={dimmed ? 1.2 : 1.8}
+											stroke-dasharray={edge.unverified ? '2 3' : edge.kind === 'owner-ref' || edge.kind === 'service-selector' ? '5 3' : undefined}
+											opacity={dimmed ? 0.22 : edge.unverified ? 0.65 : 0.9}
+										>
+											<title>{edge.label}</title>
+										</path>
+									{/if}
+								{/each}
 							</g>
+
+							<!-- Nodes -->
+							<g class="topology-nodes">
+								{#each linked as node (node.id)}
+									{@const isSelected = selectedNodeId === node.id}
+									{@const dimmed = activeHighlight !== null && !activeHighlight.nodeIds.has(node.id)}
+									<g
+										transform={`translate(${node.x}, ${node.y})`}
+										class="topology-node"
+										class:selected={isSelected}
+										opacity={dimmed ? 0.35 : 1}
+										role="button"
+										tabindex="0"
+										aria-label={`${kindDisplay(node.kind)} ${node.namespace}/${node.name}: ${node.statusText}`}
+										aria-pressed={isSelected}
+										onclick={() => selectNode(isSelected ? null : node.id)}
+										onkeydown={(e) => {
+											if (e.key === 'Enter' || e.key === ' ') {
+												e.preventDefault();
+												void selectNode(isSelected ? null : node.id);
+											}
+										}}
+									>
+										<title>{node.namespace}/{node.name} · {node.statusText}</title>
+										<rect
+											x="0"
+											y="0"
+											width={nodeWidth}
+											height={nodeHeight}
+											rx="4"
+											fill={isSelected ? 'var(--bg-selected)' : 'var(--bg-card)'}
+											stroke={isSelected ? 'var(--accent)' : node.missing ? 'var(--status-warn)' : 'var(--border)'}
+											stroke-width={isSelected ? 1.8 : 1}
+											stroke-dasharray={node.missing ? '4 2' : undefined}
+										/>
+										<text x="12" y="17" class="topo-node-kind">{kindDisplay(node.kind)}</text>
+										{#if namespace === '*'}
+											<text x="220" y="17" class="topo-node-namespace" text-anchor="end">
+												{node.namespace.length > 17 ? `${node.namespace.slice(0, 16)}…` : node.namespace}
+											</text>
+										{/if}
+										<text x="12" y="35" class="topo-node-name">
+											{shortName(node.name)}
+										</text>
+										<circle cx="15" cy="50" r="3" fill={nodeToneColor(node.statusTone)} />
+										<text x="24" y="54" class="topo-node-status">
+											{node.statusText.length > 28 ? `${node.statusText.slice(0, 27)}…` : node.statusText}
+										</text>
+									</g>
+								{/each}
+							</g>
+						</svg>
+					</div>
+				{/if}
+				{#if standalone.length}
+					<section class="standalone">
+						<h2>{tr(loc, 'Без видимых связей', 'No visible connections')} <span>{standalone.length}</span></h2>
+						{#each standalone as node (node.id)}
+							<button type="button" class="standalone-row" aria-pressed={selectedNodeId === node.id}
+								onclick={() => selectNode(selectedNodeId === node.id ? null : node.id)}>
+								<span class="standalone-kind">{kindDisplay(node.kind)}</span>
+								<span class="mono" title={node.name}>{node.name}</span>
+								<span class="mono standalone-ns" title={node.namespace}>{node.namespace}</span>
+								<span class="standalone-state" title={node.statusText}>
+									<i style:background={nodeToneColor(node.statusTone)}></i>{node.statusText}
+								</span>
+							</button>
 						{/each}
-					</g>
-				</svg>
+					</section>
+				{/if}
 			{/if}
 		</div>
 
@@ -608,6 +661,11 @@
 							<span>{tr(loc, 'Логи вниз', 'Logs in dock')}</span>
 						</button>
 					{/if}
+					{#if selectedPodAccessHref}
+						<a class="hdr-btn hdr-btn-quiet topo-access-link" href={selectedPodAccessHref}>
+							{tr(loc, 'Доступ и политики', 'Access & policies')}
+						</a>
+					{/if}
 				</div>
 
 				{#if selectedNodeEdges.incoming.length > 0}
@@ -618,7 +676,7 @@
 								{@const src = nodeById.get(edge.fromId)}
 								{#if src}
 									<li>
-										<button type="button" class="topo-rel-link" onclick={() => (selectedNodeId = src.id)}>
+										<button type="button" class="topo-rel-link" onclick={() => selectNode(src.id)}>
 											<span class="mono">{kindDisplay(src.kind)}/{src.name}</span>
 											<span class="topo-rel-type">{edge.label}</span>
 										</button>
@@ -637,7 +695,7 @@
 								{@const dst = nodeById.get(edge.toId)}
 								{#if dst}
 									<li>
-										<button type="button" class="topo-rel-link" onclick={() => (selectedNodeId = dst.id)}>
+										<button type="button" class="topo-rel-link" onclick={() => selectNode(dst.id)}>
 											<span class="mono">{kindDisplay(dst.kind)}/{dst.name}</span>
 											<span class="topo-rel-type">{edge.label}</span>
 										</button>
@@ -654,6 +712,7 @@
 
 <style>
 	.topology-page {
+		container: topology / inline-size;
 		display: flex;
 		flex-direction: column;
 		flex: 1;
@@ -661,11 +720,30 @@
 		overflow: hidden;
 	}
 
+	.page-title { font-size: 15px; }
+	.page-summary-scope { font-size: 12px; overflow-wrap: anywhere; }
+	.search-filter-box { width: 184px; }
+	.zoom-controls { display: flex; align-items: center; }
+	.zoom-controls button { padding: 0 6px; min-width: 28px; }
+	.zoom-reset { font-variant-numeric: tabular-nums; min-width: 48px; }
+
+	.status-filter-bar { gap: 12px; margin-right: 8px; }
+	.status-filter-btn {
+		background: transparent;
+		border: 0;
+		border-radius: 0;
+		border-bottom: 2px solid transparent;
+		height: 28px;
+		padding: 2px 2px 0;
+		font-size: 12px;
+	}
+	.status-filter-btn.active { border-bottom-color: var(--accent); }
+
 	.topology-legend {
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
-		gap: 14px;
+		gap: 4px 14px;
 		font-size: 11.5px;
 		color: var(--text-muted);
 	}
@@ -710,8 +788,52 @@
 		flex: 1;
 		min-width: 0;
 		overflow: auto;
-		background: var(--bg-canvas);
-		padding: 12px;
+		background: var(--bg-main);
+		container: canvas / inline-size;
+	}
+
+	.mono { font-family: var(--font-mono); }
+	.graph-scroll { overflow-x: auto; }
+	.standalone { border-top: 1px solid var(--border); }
+	.standalone h2 {
+		padding: 9px 16px;
+		background: var(--bg-sidebar);
+		border-bottom: 1px solid var(--border);
+		font-size: 12px;
+		font-weight: 500;
+	}
+	.standalone h2 span { margin-left: 6px; color: var(--text-muted); }
+	.standalone-row {
+		display: grid;
+		width: 100%;
+		grid-template-columns: 104px minmax(0, 1fr) 18% 24%;
+		gap: 12px;
+		align-items: center;
+		min-height: var(--row-height);
+		padding: 4px 16px;
+		text-align: left;
+		font-size: 12px;
+		border-bottom: 1px solid var(--border-subtle);
+		cursor: pointer;
+	}
+	.standalone-row:hover { background: var(--bg-hover); }
+	.standalone-row:focus-visible { outline-offset: -2px; }
+	.standalone-row[aria-pressed='true'] {
+		background: var(--bg-selected);
+		box-shadow: inset 2px 0 var(--accent);
+	}
+	.standalone-row span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.standalone-kind, .standalone-ns { color: var(--text-muted); }
+	.standalone-state i {
+		display: inline-block;
+		width: 6px;
+		height: 6px;
+		margin: 0 8px 1px 0;
+		border-radius: 50%;
 	}
 
 	.topology-state {
@@ -723,22 +845,26 @@
 
 	.topology-svg {
 		display: block;
+		margin: 0 auto;
 	}
 
 	.topology-node {
 		cursor: pointer;
 	}
 
+	.topology-node:hover rect { stroke: var(--accent); }
+
 	.topology-node:focus-visible rect {
 		stroke: var(--focus-color);
 		stroke-width: 2;
 	}
 
-	.topo-node-kind {
-		font-size: 10.5px;
-		fill: var(--text-dim);
+	.topo-node-kind, .topo-node-namespace {
+		font-size: 11px;
+		fill: var(--text-muted);
 		font-family: var(--font-sans);
 	}
+	.topo-node-namespace { font-family: var(--font-mono); }
 
 	.topo-node-name {
 		font-size: 12px;
@@ -748,13 +874,13 @@
 	}
 
 	.topo-node-status {
-		font-size: 10.5px;
+		font-size: 11px;
 		fill: var(--text-muted);
 		font-family: var(--font-sans);
 	}
 
 	.topology-inspector {
-		width: 310px;
+		width: 286px;
 		flex-shrink: 0;
 		border-left: 1px solid var(--border);
 		background: var(--bg-main);
@@ -790,12 +916,24 @@
 		color: var(--text-muted);
 		display: flex;
 		gap: 6px;
+		overflow-wrap: anywhere;
 	}
 
 	.topo-insp-actions {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
+	}
+
+	.topo-access-link {
+		max-width: 100%;
+		height: auto;
+		min-height: 28px;
+		padding-top: 4px;
+		padding-bottom: 4px;
+		line-height: 1.25;
+		white-space: normal;
+		overflow-wrap: anywhere;
 	}
 
 	.topo-rel-group {
@@ -827,10 +965,8 @@
 		flex-direction: column;
 		align-items: flex-start;
 		gap: 2px;
-		padding: 6px 8px;
-		border-radius: var(--radius-sm);
-		background: var(--bg-subtle);
-		border: 1px solid var(--border-subtle);
+		padding: 7px 0;
+		border-bottom: 1px solid var(--border-subtle);
 		text-align: left;
 		cursor: pointer;
 	}
@@ -848,18 +984,37 @@
 
 	.topo-rel-type {
 		font-size: 11px;
-		color: var(--text-dim);
+		color: var(--text-muted);
+		overflow-wrap: anywhere;
 	}
 
-	@media (max-width: 960px) {
+	@container topology (max-width: 1020px) {
 		.topology-workspace {
 			flex-direction: column;
 		}
 		.topology-inspector {
 			width: 100%;
-			max-height: 45vh;
+			max-height: 43%;
 			border-left: 0;
 			border-top: 1px solid var(--border);
 		}
+	}
+	@container topology (max-width: 720px) {
+		.page-header { padding: 8px 12px; }
+		.page-header-row { gap: 6px; }
+		.page-actions-bar { gap: 4px; width: 100%; }
+		.page-actions-bar > .hdr-btn span { display: none; }
+		.search-filter-box { flex: 1; min-width: 106px; }
+		.status-filter-bar { width: 100%; }
+		.topology-legend { font-size: 11px; }
+	}
+	@container canvas (max-width: 600px) {
+		.standalone-row {
+			grid-template-columns: 1fr 40%;
+			gap: 3px 8px;
+			padding: 7px 12px;
+		}
+		.standalone-kind { grid-row: 2; }
+		.standalone-ns { grid-column: 2; grid-row: 2; }
 	}
 </style>

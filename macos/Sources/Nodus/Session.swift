@@ -1,0 +1,753 @@
+import AppKit
+import Observation
+
+func localized(_ key: String) -> String {
+    Bundle.module.localizedString(forKey: key, value: nil, table: "Localizable")
+}
+
+struct Connection: Identifiable {
+    let id = UUID()
+    let config: Data
+    let contexts: [KubeContext]
+    let current: String
+
+    init(config: Data, response: Response) throws {
+        guard let contexts = response.contexts, !contexts.isEmpty else { throw BridgeError.invalidConfig }
+        self.config = config
+        self.contexts = contexts.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        current = contexts.first { $0.name == response.currentContext && $0.usable }?.name
+            ?? self.contexts.first(where: \.usable)?.name ?? ""
+    }
+}
+
+enum ResourceKind: String, CaseIterable, Sendable {
+    case pods, nodes, deployments, services, ingresses, events
+    case namespaceList, replicaSets, statefulSets, daemonSets, jobs, cronJobs
+    case networkPolicies, configMaps, secrets, persistentVolumeClaims, persistentVolumes
+}
+
+struct ResourceReference: Hashable, Sendable {
+    let resource, name, namespace, uid: String
+}
+
+struct NamespaceListing: Equatable, Sendable {
+    let names: [String]
+    let limited: Bool
+
+    init(names: [String] = [], limited: Bool = false) {
+        self.names = names
+        self.limited = limited
+    }
+}
+
+@MainActor @Observable
+final class Session {
+    typealias Transport = @Sendable (Request) async throws -> Response
+    typealias Sleeper = @Sendable (Duration) async throws -> Void
+    typealias Clock = @Sendable () -> ContinuousClock.Instant
+
+    private static let defaultRetryDelays: [Duration] = [.milliseconds(250), .milliseconds(500)]
+    private static let defaultMaxRetryElapsed: Duration = .seconds(5)
+
+    private let transport: Transport
+    private let retryDelays: [Duration]
+    private let maxRetryElapsed: Duration
+    private let sleep: Sleeper
+    private let now: Clock
+    private(set) var connection: Connection?
+    private(set) var context: KubeContext?
+    var pending: Connection?
+    var importError: BridgeError?
+    private(set) var importing = false
+    private(set) var loading = false
+    private(set) var error: BridgeError?
+    private(set) var resource: ResourceKind = .pods
+    private(set) var pods: [Pod] = []
+    private(set) var nodes: [NodeInfo] = []
+    private(set) var deployments: [DeploymentInfo] = []
+    private(set) var services: [ServiceInfo] = []
+    private(set) var ingresses: [IngressInfo] = []
+    private(set) var events: [EventInfo] = []
+    private(set) var items: [CatalogItem] = []
+    private(set) var truncated = false
+    private(set) var namespaces: [String] = []
+    private(set) var namespacesLoading = false
+    private(set) var namespacesLimited = false
+    private(set) var updatedAt: Date?
+    var namespace = ""
+    var search = ""
+    var selection: String?
+    var inspector = true
+    var searchPresented = false
+    @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var namespaceTask: Task<Void, Never>?
+    @ObservationIgnored private var read: Task<Void, Never>?
+    @ObservationIgnored private var resourceRequestID: UInt64 = 0
+    @ObservationIgnored private var namespaceRequestID: UInt64 = 0
+    @ObservationIgnored private var discoveredNamespaces: [String]?
+    @ObservationIgnored private var derivedNamespaces: [ResourceKind: Set<String>] = [:]
+
+    init(
+        bridge: Bridge = Bridge(),
+        send: Transport? = nil,
+        retryDelays: [Duration] = defaultRetryDelays,
+        maxRetryElapsed: Duration = defaultMaxRetryElapsed,
+        sleep: @escaping Sleeper = { try await Task.sleep(for: $0) },
+        now: @escaping Clock = { ContinuousClock.now }
+    ) {
+        self.transport = send ?? { try await bridge.send($0) }
+        self.retryDelays = retryDelays
+        self.maxRetryElapsed = maxRetryElapsed
+        self.sleep = sleep
+        self.now = now
+    }
+
+    var filtered: [Pod] { search.isEmpty ? pods : pods.filter { $0.matches(search) } }
+    var filteredNodes: [NodeInfo] { search.isEmpty ? nodes : nodes.filter { $0.matches(search) } }
+    var filteredDeployments: [DeploymentInfo] {
+        search.isEmpty ? deployments : deployments.filter { $0.matches(search) }
+    }
+    var filteredServices: [ServiceInfo] {
+        search.isEmpty ? services : services.filter { $0.matches(search) }
+    }
+    var filteredIngresses: [IngressInfo] {
+        search.isEmpty ? ingresses : ingresses.filter { $0.matches(search) }
+    }
+    var filteredEvents: [EventInfo] {
+        search.isEmpty ? events : events.filter { $0.matches(search) }
+    }
+    var filteredItems: [CatalogItem] {
+        search.isEmpty ? items : items.filter { $0.matches(search) }
+    }
+    var selected: Pod? {
+        guard resource == .pods, let selection else { return nil }
+        return filtered.first { $0.uid == selection }
+    }
+    var selectedNode: NodeInfo? {
+        guard resource == .nodes, let selection else { return nil }
+        return filteredNodes.first { $0.uid == selection }
+    }
+    var selectedDeployment: DeploymentInfo? {
+        guard resource == .deployments, let selection else { return nil }
+        return filteredDeployments.first { $0.uid == selection }
+    }
+    var selectedService: ServiceInfo? {
+        guard resource == .services, let selection else { return nil }
+        return filteredServices.first { $0.uid == selection }
+    }
+    var selectedIngress: IngressInfo? {
+        guard resource == .ingresses, let selection else { return nil }
+        return filteredIngresses.first { $0.uid == selection }
+    }
+    var selectedEvent: EventInfo? {
+        guard resource == .events, let selection else { return nil }
+        return filteredEvents.first { $0.uid == selection }
+    }
+    var selectedItem: CatalogItem? {
+        guard case .catalog = Self.route(for: resource), let selection else { return nil }
+        return filteredItems.first { $0.id == selection }
+    }
+    var selectedReference: ResourceReference? {
+        let key = Self.descriptorKey(for: resource)
+        let clusterScoped = Self.isClusterScoped(resource)
+        switch Self.route(for: resource) {
+        case .pods:
+            guard let item = selected else { return nil }
+            return ResourceReference(resource: key, name: item.name, namespace: item.namespace, uid: item.uid)
+        case .nodes:
+            guard let item = selectedNode else { return nil }
+            return ResourceReference(resource: key, name: item.name, namespace: "", uid: item.uid)
+        case .deployments:
+            guard let item = selectedDeployment else { return nil }
+            return ResourceReference(resource: key, name: item.name, namespace: item.namespace, uid: item.uid)
+        case .services:
+            guard let item = selectedService else { return nil }
+            return ResourceReference(resource: key, name: item.name, namespace: item.namespace, uid: item.uid)
+        case .ingresses:
+            guard let item = selectedIngress else { return nil }
+            return ResourceReference(resource: key, name: item.name, namespace: item.namespace, uid: item.uid)
+        case .events:
+            guard let item = selectedEvent else { return nil }
+            return ResourceReference(resource: key, name: item.name, namespace: item.namespace, uid: item.uid)
+        case .catalog:
+            guard let item = selectedItem else { return nil }
+            return ResourceReference(
+                resource: key,
+                name: item.name,
+                namespace: clusterScoped ? "" : item.namespace,
+                uid: item.uid
+            )
+        }
+    }
+
+    func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.message = localized("openHint")
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".kube")
+        panel.begin { [weak self] result in
+            guard result == .OK, let url = panel.url else { return }
+            self?.inspect(url)
+        }
+    }
+
+    func inspect(_ url: URL) {
+        read?.cancel()
+        importing = true
+        importError = nil
+        pending = nil
+        read = Task { [weak self, transport] in
+            defer { if !Task.isCancelled { self?.importing = false } }
+            do {
+                let data = try await Task.detached {
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    return try Bridge.readConfig(url)
+                }.value
+                try Task.checkCancellation()
+                let result = try await transport(Request(action: .contexts, kubeconfig: data))
+                guard !Task.isCancelled else { return }
+                self?.pending = try Connection(config: data, response: result)
+            } catch {
+                if !Task.isCancelled { self?.importError = error as? BridgeError ?? .file }
+            }
+        }
+    }
+
+    func connect(_ file: Connection, to name: String, namespace: String) {
+        guard let chosen = file.contexts.first(where: { $0.name == name && $0.usable }) else { return }
+        disconnect()
+        connection = file
+        context = chosen
+        self.namespace = namespace.trimmingCharacters(in: .whitespacesAndNewlines)
+        loadResource(retryDelays: retryDelays)
+        startNamespaceDiscovery(file, to: chosen.name)
+    }
+
+    func disconnect() {
+        request?.cancel()
+        namespaceTask?.cancel()
+        read?.cancel()
+        request = nil
+        namespaceTask = nil
+        read = nil
+        resourceRequestID &+= 1
+        namespaceRequestID &+= 1
+        context = nil
+        connection = nil
+        pending = nil
+        error = nil
+        updatedAt = nil
+        importError = nil
+        importing = false
+        loading = false
+        resource = .pods
+        clearResourceItems()
+        namespaces = []
+        namespacesLoading = false
+        namespacesLimited = false
+        discoveredNamespaces = nil
+        derivedNamespaces = [:]
+        selection = nil
+        truncated = false
+        search = ""
+        namespace = ""
+    }
+
+    func selectResource(_ kind: ResourceKind) {
+        guard resource != kind else { return }
+        resource = kind
+        clearResourceItems()
+        selection = nil
+        search = ""
+        updatedAt = nil
+        truncated = false
+        error = nil
+        refresh()
+    }
+
+    func selectNamespace(_ value: String) {
+        guard namespace != value else { return }
+        namespace = value
+        guard !Self.isClusterScoped(resource) else { return }
+        clearResourceItems()
+        selection = nil
+        updatedAt = nil
+        truncated = false
+        refresh()
+    }
+
+    func discoverNamespaces(_ file: Connection, to name: String) async -> NamespaceListing {
+        await Self.fetchNamespaces(file, to: name, using: transport) ?? NamespaceListing(names: [], limited: true)
+    }
+
+    func refresh() {
+        loadResource(retryDelays: [])
+    }
+
+    func podDiagnostics(for pod: Pod) async throws -> PodDiagnostics {
+        let context = try validatePodSelection(pod)
+        let query = Request(
+            action: .podDiagnostics,
+            kubeconfig: context.kubeconfig,
+            context: context.contextName,
+            resource: "pods",
+            namespace: pod.namespace,
+            name: pod.name,
+            uid: pod.uid
+        )
+        let response = try await transport(query)
+        try Task.checkCancellation()
+        guard matchesActivePod(pod, context: context) else { throw BridgeError.changed }
+        guard let diagnostics = response.diagnostics else { throw BridgeError.helper }
+        return diagnostics
+    }
+
+    func logs(for pod: Pod, container: String, previous: Bool = false) async throws -> Response {
+        let context = try validatePodSelection(pod)
+        guard !container.isEmpty,
+              let selected,
+              selected.containers.contains(container),
+              pod.containers.contains(container) else {
+            throw BridgeError.changed
+        }
+        let query = Request(
+            action: previous ? .previousLogs : .logs,
+            kubeconfig: context.kubeconfig,
+            context: context.contextName,
+            namespace: pod.namespace,
+            name: pod.name,
+            uid: pod.uid,
+            container: container
+        )
+        let response = try await transport(query)
+        try Task.checkCancellation()
+        guard matchesActivePod(pod, context: context),
+              let current = self.selected,
+              current.containers.contains(container) else {
+            throw BridgeError.changed
+        }
+        return response
+    }
+
+    private struct PodRequestContext {
+        let connectionID: UUID
+        let kubeconfig: Data
+        let contextName: String
+        let token: UInt64
+    }
+
+    private func validatePodSelection(_ pod: Pod) throws -> PodRequestContext {
+        guard let connection,
+              let context,
+              resource == .pods,
+              let selected,
+              !pod.uid.isEmpty,
+              !pod.name.isEmpty,
+              !pod.namespace.isEmpty,
+              selected.uid == pod.uid,
+              selected.name == pod.name,
+              selected.namespace == pod.namespace else {
+            throw BridgeError.changed
+        }
+        return PodRequestContext(
+            connectionID: connection.id,
+            kubeconfig: connection.config,
+            contextName: context.name,
+            token: resourceRequestID
+        )
+    }
+
+    private func matchesActivePod(_ pod: Pod, context: PodRequestContext) -> Bool {
+        connection?.id == context.connectionID
+            && self.context?.name == context.contextName
+            && resource == .pods
+            && resourceRequestID == context.token
+            && selected?.uid == pod.uid
+            && selected?.name == pod.name
+            && selected?.namespace == pod.namespace
+    }
+
+    func resourceYAML(for reference: ResourceReference) async throws -> Response {
+        let response = try await fetchResourceDetail(for: reference, action: .resourceYAML)
+        guard response.yaml != nil else { throw BridgeError.helper }
+        return response
+    }
+
+    func resourceEvents(for reference: ResourceReference) async throws -> Response {
+        let response = try await fetchResourceDetail(for: reference, action: .resourceEvents)
+        guard response.events != nil else { throw BridgeError.helper }
+        return response
+    }
+
+    private func fetchResourceDetail(
+        for reference: ResourceReference,
+        action: Request.Action
+    ) async throws -> Response {
+        guard let connection, let context else { throw BridgeError.changed }
+        let clusterScoped = Self.isClusterScoped(resource)
+        guard selectedReference == reference,
+              !reference.uid.isEmpty,
+              !reference.name.isEmpty,
+              clusterScoped || !reference.namespace.isEmpty else {
+            throw BridgeError.changed
+        }
+        let connectionID = connection.id
+        let contextName = context.name
+        let targetResource = resource
+        let token = resourceRequestID
+        let query = Request(
+            action: action,
+            kubeconfig: connection.config,
+            context: contextName,
+            resource: reference.resource,
+            namespace: clusterScoped ? nil : reference.namespace,
+            name: reference.name,
+            uid: reference.uid
+        )
+        let response = try await transport(query)
+        try Task.checkCancellation()
+        guard self.connection?.id == connectionID,
+              self.context?.name == contextName,
+              self.resource == targetResource,
+              self.resourceRequestID == token,
+              self.selectedReference == reference else {
+            throw BridgeError.changed
+        }
+        return response
+    }
+
+    private enum ResourcePayload: Sendable {
+        case pods([Pod], truncated: Bool)
+        case nodes([NodeInfo], truncated: Bool)
+        case deployments([DeploymentInfo], truncated: Bool)
+        case services([ServiceInfo], truncated: Bool)
+        case ingresses([IngressInfo], truncated: Bool)
+        case events([EventInfo], truncated: Bool)
+        case items(ResourceKind, [CatalogItem], truncated: Bool)
+    }
+
+    private func loadResource(retryDelays: [Duration]) {
+        guard let connection, let context else { return }
+        request?.cancel()
+        resourceRequestID &+= 1
+        let token = resourceRequestID
+        let targetResource = resource
+        let currentNamespace = namespace
+        loading = true
+        error = nil
+        let query = Self.makeRequest(
+            for: targetResource,
+            kubeconfig: connection.config,
+            context: context.name,
+            namespace: currentNamespace
+        )
+        request = Task { [weak self, transport, sleep, now, maxRetryElapsed] in
+            let startedAt = now()
+            var attempt = 0
+            while true {
+                do {
+                    try Task.checkCancellation()
+                    let result = try await transport(query)
+                    let payload = try Self.decodePayload(result, for: targetResource)
+                    guard let self, !Task.isCancelled, self.resourceRequestID == token,
+                          self.resource == targetResource else { return }
+                    self.applyPayload(payload, scopedNamespace: currentNamespace)
+                    if !self.hasSelectedItem { self.selection = nil }
+                    self.updatedAt = Date()
+                    self.error = nil
+                    self.loading = false
+                    return
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let elapsed = startedAt.duration(to: now())
+                    let retryDelay: Duration? = {
+                        guard attempt < retryDelays.count,
+                              let bridgeError = error as? BridgeError,
+                              bridgeError.isTransientNetwork,
+                              elapsed + retryDelays[attempt] <= maxRetryElapsed else { return nil }
+                        return retryDelays[attempt]
+                    }()
+                    if let delay = retryDelay {
+                        guard self?.resourceRequestID == token, self?.resource == targetResource else { return }
+                        attempt += 1
+                        do {
+                            try await sleep(delay)
+                        } catch {
+                            return
+                        }
+                        guard !Task.isCancelled, self?.resourceRequestID == token,
+                              self?.resource == targetResource else { return }
+                        continue
+                    }
+                    guard let self, self.resourceRequestID == token, self.resource == targetResource else { return }
+                    self.clearResourceItems()
+                    self.selection = nil
+                    self.updatedAt = nil
+                    self.truncated = false
+                    self.error = error as? BridgeError ?? .unreachable
+                    self.loading = false
+                    return
+                }
+            }
+        }
+    }
+
+    private func applyPayload(_ payload: ResourcePayload, scopedNamespace: String) {
+        clearResourceItems()
+        switch payload {
+        case .pods(let list, let isTruncated):
+            pods = list
+            truncated = isTruncated
+            recordDerivedNamespaces(list.map(\.namespace), for: .pods, scopedNamespace: scopedNamespace)
+        case .nodes(let list, let isTruncated):
+            nodes = list
+            truncated = isTruncated
+        case .deployments(let list, let isTruncated):
+            deployments = list
+            truncated = isTruncated
+            recordDerivedNamespaces(list.map(\.namespace), for: .deployments, scopedNamespace: scopedNamespace)
+        case .services(let list, let isTruncated):
+            services = list
+            truncated = isTruncated
+            recordDerivedNamespaces(list.map(\.namespace), for: .services, scopedNamespace: scopedNamespace)
+        case .ingresses(let list, let isTruncated):
+            ingresses = list
+            truncated = isTruncated
+            recordDerivedNamespaces(list.map(\.namespace), for: .ingresses, scopedNamespace: scopedNamespace)
+        case .events(let list, let isTruncated):
+            events = list
+            truncated = isTruncated
+            recordDerivedNamespaces(list.map(\.namespace), for: .events, scopedNamespace: scopedNamespace)
+        case .items(let kind, let list, let isTruncated):
+            items = list
+            truncated = isTruncated
+            if !Self.isClusterScoped(kind) {
+                recordDerivedNamespaces(list.map(\.namespace), for: kind, scopedNamespace: scopedNamespace)
+            }
+        }
+    }
+
+    private func clearResourceItems() {
+        pods = []
+        nodes = []
+        deployments = []
+        services = []
+        ingresses = []
+        events = []
+        items = []
+    }
+
+    private var hasSelectedItem: Bool {
+        selected != nil
+            || selectedNode != nil
+            || selectedDeployment != nil
+            || selectedService != nil
+            || selectedIngress != nil
+            || selectedEvent != nil
+            || selectedItem != nil
+    }
+
+    private func recordDerivedNamespaces(_ raw: [String], for kind: ResourceKind, scopedNamespace: String) {
+        let normalized = Self.normalizeNamespaces(raw)
+        if scopedNamespace.isEmpty {
+            derivedNamespaces[kind] = Set(normalized)
+        } else {
+            derivedNamespaces[kind, default: []].formUnion(normalized)
+        }
+        rebuildNamespaces()
+    }
+
+    private enum ResourceRoute {
+        case pods
+        case nodes
+        case deployments
+        case services
+        case ingresses
+        case events
+        case catalog(Request.Action)
+    }
+
+    private static func isClusterScoped(_ kind: ResourceKind) -> Bool {
+        switch kind {
+        case .nodes, .namespaceList, .persistentVolumes:
+            return true
+        case .pods, .deployments, .services, .ingresses, .events,
+             .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs,
+             .networkPolicies, .configMaps, .secrets, .persistentVolumeClaims:
+            return false
+        }
+    }
+
+    private static func descriptorKey(for kind: ResourceKind) -> String {
+        switch kind {
+        case .pods: return "pods"
+        case .nodes: return "nodes"
+        case .deployments: return "deployments"
+        case .services: return "services"
+        case .ingresses: return "ingresses"
+        case .events: return "events"
+        case .namespaceList: return "namespaces"
+        case .replicaSets: return "replicasets"
+        case .statefulSets: return "statefulsets"
+        case .daemonSets: return "daemonsets"
+        case .jobs: return "jobs"
+        case .cronJobs: return "cronjobs"
+        case .networkPolicies: return "networkpolicies"
+        case .configMaps: return "configmaps"
+        case .secrets: return "secrets"
+        case .persistentVolumeClaims: return "persistentvolumeclaims"
+        case .persistentVolumes: return "persistentvolumes"
+        }
+    }
+
+    private static func route(for kind: ResourceKind) -> ResourceRoute {
+        switch kind {
+        case .pods: return .pods
+        case .nodes: return .nodes
+        case .deployments: return .deployments
+        case .services: return .services
+        case .ingresses: return .ingresses
+        case .events: return .events
+        case .namespaceList: return .catalog(.namespaceList)
+        case .replicaSets: return .catalog(.replicaSets)
+        case .statefulSets: return .catalog(.statefulSets)
+        case .daemonSets: return .catalog(.daemonSets)
+        case .jobs: return .catalog(.jobs)
+        case .cronJobs: return .catalog(.cronJobs)
+        case .networkPolicies: return .catalog(.networkPolicies)
+        case .configMaps: return .catalog(.configMaps)
+        case .secrets: return .catalog(.secrets)
+        case .persistentVolumeClaims: return .catalog(.persistentVolumeClaims)
+        case .persistentVolumes: return .catalog(.persistentVolumes)
+        }
+    }
+
+    private static func makeRequest(
+        for kind: ResourceKind,
+        kubeconfig: Data,
+        context: String,
+        namespace: String
+    ) -> Request {
+        let optionalNamespace = namespace.isEmpty ? nil : namespace
+        switch route(for: kind) {
+        case .pods:
+            return Request(action: .pods, kubeconfig: kubeconfig, context: context, namespace: namespace)
+        case .nodes:
+            return Request(action: .nodes, kubeconfig: kubeconfig, context: context, namespace: nil)
+        case .deployments:
+            return Request(action: .deployments, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
+        case .services:
+            return Request(action: .services, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
+        case .ingresses:
+            return Request(action: .ingresses, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
+        case .events:
+            return Request(action: .events, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
+        case .catalog(let action):
+            return Request(
+                action: action,
+                kubeconfig: kubeconfig,
+                context: context,
+                namespace: isClusterScoped(kind) ? nil : optionalNamespace
+            )
+        }
+    }
+
+    private static func decodePayload(_ response: Response, for kind: ResourceKind) throws -> ResourcePayload {
+        switch route(for: kind) {
+        case .pods:
+            guard let list = response.pods else { throw BridgeError.helper }
+            return .pods(list, truncated: response.truncated == true)
+        case .nodes:
+            guard let list = response.nodes else { throw BridgeError.helper }
+            return .nodes(list, truncated: response.truncated == true)
+        case .deployments:
+            guard let list = response.deployments else { throw BridgeError.helper }
+            return .deployments(list, truncated: response.truncated == true)
+        case .services:
+            guard let list = response.services else { throw BridgeError.helper }
+            return .services(list, truncated: response.truncated == true)
+        case .ingresses:
+            guard let list = response.ingresses else { throw BridgeError.helper }
+            return .ingresses(list, truncated: response.truncated == true)
+        case .events:
+            guard let list = response.events else { throw BridgeError.helper }
+            return .events(list, truncated: response.truncated == true)
+        case .catalog:
+            guard let list = response.items else { throw BridgeError.helper }
+            return .items(kind, list, truncated: response.truncated == true)
+        }
+    }
+
+    private func startNamespaceDiscovery(_ file: Connection, to name: String) {
+        namespaceTask?.cancel()
+        namespaceRequestID &+= 1
+        let token = namespaceRequestID
+        namespacesLoading = true
+        namespacesLimited = false
+        discoveredNamespaces = nil
+        namespaceTask = Task { [weak self, transport] in
+            let listing = await Self.fetchNamespaces(file, to: name, using: transport)
+            guard let self, !Task.isCancelled, self.namespaceRequestID == token else { return }
+            self.discoveredNamespaces = listing?.names
+            self.namespacesLimited = listing?.limited ?? true
+            self.namespacesLoading = false
+            self.rebuildNamespaces()
+        }
+    }
+
+    private static func fetchNamespaces(
+        _ file: Connection,
+        to name: String,
+        using transport: Transport
+    ) async -> NamespaceListing? {
+        guard let chosen = file.contexts.first(where: { $0.name == name && $0.usable }) else {
+            return nil
+        }
+        do {
+            try Task.checkCancellation()
+            let result = try await transport(Request(
+                action: .namespaces,
+                kubeconfig: file.config,
+                context: chosen.name
+            ))
+            guard !Task.isCancelled, let list = result.namespaces else { return nil }
+            return NamespaceListing(
+                names: normalizeNamespaces(list),
+                limited: result.truncated == true
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    private func rebuildNamespaces() {
+        let fallback = derivedNamespaces.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        var values: Set<String>
+        if let discovered = discoveredNamespaces {
+            values = Set(discovered)
+            if namespacesLimited {
+                values.formUnion(fallback)
+            }
+        } else {
+            values = fallback
+        }
+        if !namespace.isEmpty {
+            values.insert(namespace)
+        }
+        namespaces = values.sorted()
+    }
+
+    private static func normalizeNamespaces(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        for value in values {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { seen.insert(trimmed) }
+        }
+        return seen.sorted()
+    }
+}

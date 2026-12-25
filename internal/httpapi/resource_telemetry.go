@@ -48,6 +48,25 @@ func (s *Server) handleNodeMetrics(c fiber.Ctx) error { return s.resourceMetrics
 func (s *Server) handlePodMetrics(c fiber.Ctx) error {
 	return s.resourceMetrics(c, c.Params("namespace"))
 }
+func (s *Server) resourceHistory(c fiber.Ctx, namespace string) error {
+	c.Set("Cache-Control", "no-store")
+	if s.prometheus == nil {
+		return security.SendAPIError(c, security.NewAPIErrorWithSource(http.StatusForbidden, security.ErrCodeForbidden, "Prometheus history is disabled", security.ErrorSourceNodus))
+	}
+	return s.genericRequest(c, func(ctx context.Context, client *kube.K8sClient) error {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		history, err := client.GetResourceHistory(ctx, *s.prometheus, namespace, c.Params("name"), c.Query("uid"), c.Query("range"))
+		if err != nil {
+			return err
+		}
+		return c.JSON(history)
+	})
+}
+func (s *Server) handleNodeHistory(c fiber.Ctx) error { return s.resourceHistory(c, "") }
+func (s *Server) handlePodHistory(c fiber.Ctx) error {
+	return s.resourceHistory(c, c.Params("namespace"))
+}
 func (s *Server) handlePreviousLogs(c fiber.Ctx) error {
 	return s.genericRequest(c, func(ctx context.Context, client *kube.K8sClient) error {
 		raw := c.Query("tailLines", "500")

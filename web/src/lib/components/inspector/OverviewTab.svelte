@@ -120,8 +120,6 @@
 		<section
 			class="detail-section pod-diagnosis"
 			class:pod-diagnosis-problem={Boolean(primaryObservation)}
-			class:pod-diagnosis-error={primaryObservation?.severity === 'error'}
-			class:pod-diagnosis-warn={primaryObservation?.severity === 'warning'}
 			aria-label={tr(loc, 'Диагностика Pod', 'Pod diagnostics')}
 		>
 			<div class="pod-obs-row">
@@ -135,7 +133,9 @@
 							{tr(loc, 'Последнее завершение', 'Last termination')} · {primaryPrevious.reason} · exit {primaryPrevious.exitCode ?? tr(loc, 'не указан', 'not reported')}{#if primaryPrevious.finishedAt}{' · '}<span class="tabular-num">{formatDate(primaryPrevious.finishedAt, loc)}</span>{/if}
 						</p>
 					{/if}
-					<code class="pod-obs-source">{primaryObservation.source}</code>
+					{#if primaryObservation.nextStep}
+						<p class="pod-check">{primaryObservation.nextStep}</p>
+					{/if}
 				{:else}
 					<h2>
 						{#if podSummary.healthKind === 'healthy'}{tr(loc, 'Контейнеры готовы', 'Containers ready')}
@@ -205,6 +205,7 @@
 					{@const stateInfo = getContainerStateText(cs, loc)}
 					{@const available = currentLogAvailability(resource, c.name, loc)}
 					{@const prevAvailable = previousLogAvailability(resource, c.name, loc)}
+					{@const nextStep = observations.find(o => o.container === c.name && o !== primaryObservation)?.nextStep}
 					<div class="container-row">
 						<div class="container-head">
 							<span class="container-name">{c.isInit ? 'init / ' : ''}{c.name}</span>
@@ -213,15 +214,16 @@
 						<div class="container-image">
 							{tr(loc, 'Образ', 'Image')}: {c.image || '—'}
 						</div>
-						{#if prevAvailable.available}
+						{#if prevAvailable.available && c.name !== primaryContainer}
 							<div class="container-termination">
 								{tr(loc, 'Последнее завершение', 'Last termination')}: {prevAvailable.reason} · exit {prevAvailable.exitCode ?? tr(loc, 'не указан', 'not reported')}{#if prevAvailable.finishedAt}{' · '}<span class="tabular-num">{formatDate(prevAvailable.finishedAt, loc)}</span>{/if}
 							</div>
 						{/if}
+						{#if nextStep}<p class="pod-check">{nextStep}</p>{/if}
 						<div class="container-meta">
 							<span>Ready: {typeof cs?.ready === 'boolean' ? (cs.ready ? tr(loc, 'Да', 'Yes') : tr(loc, 'Нет', 'No')) : '—'}</span>
 							<span>{tr(loc, 'Перезапусков', 'Restarts')}: {cs?.restartCount ?? '—'}</span>
-							{#if onOpenLogs}
+							{#if onOpenLogs && c.name !== primaryContainer}
 								<button type="button" class="hdr-btn" disabled={!available.available} title={available.reason || tr(loc, `Текущие логи ${c.name}`, `Current logs ${c.name}`)} onclick={() => onOpenLogs?.(c.name)}>{tr(loc, 'Логи', 'Logs')}</button>
 								{#if prevAvailable.available}
 									<button type="button" class="hdr-btn" title={tr(loc, `Предыдущие логи ${c.name}: ${prevAvailable.reason}`, `Previous logs ${c.name}: ${prevAvailable.reason}`)} onclick={() => onOpenLogs?.(c.name, 'previous')}>{tr(loc, 'Предыдущие логи', 'Previous logs')}</button>
@@ -589,17 +591,14 @@
 		border-bottom: 1px solid var(--border-subtle);
 	}
 
-	.overview-console > .detail-section.pod-diagnosis-problem {
-		background: var(--bg-card);
-		border: 1px solid var(--border);
-		border-left: 3px solid var(--status-warn);
-		border-radius: var(--radius-sm);
-		padding-bottom: 0;
-		overflow: hidden;
-	}
-
-	.overview-console > .detail-section.pod-diagnosis-error {
-		border-left-color: var(--status-error);
+	.pod-diagnosis-problem > .pod-obs-row h2::before {
+		content: '';
+		display: inline-block;
+		width: 7px;
+		height: 7px;
+		margin: 0 8px 2px 0;
+		border-radius: 50%;
+		background: currentColor;
 	}
 
 	.overview-console :global(.section-title) {
@@ -634,36 +633,21 @@
 	.pod-fact-strip {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 8px 24px;
+		gap: 8px 20px;
 		margin: 0;
-		padding: 8px 16px;
-		border-top: 1px solid var(--border-subtle);
-	}
-
-	.overview-console .pod-diagnosis:not(.pod-diagnosis-problem) .pod-obs-row {
-		padding: 0 0 10px 0;
-	}
-
-	.overview-console .pod-diagnosis:not(.pod-diagnosis-problem) .pod-fact-strip {
 		padding: 8px 0;
-	}
-
-	.overview-console .pod-diagnosis:not(.pod-diagnosis-problem) .pod-observations summary {
-		padding: 8px 0 0;
-	}
-
-	.overview-console .pod-diagnosis:not(.pod-diagnosis-problem) .pod-observations .pod-obs-row {
-		padding: 10px 0 0;
 		border-top: 1px solid var(--border-subtle);
 	}
 
 	.pod-fact-item {
 		display: flex;
-		align-items: baseline;
-		gap: 8px;
+		flex: 1 1 auto;
+		flex-direction: column;
+		gap: 3px;
 	}
 
 	.pod-fact-item dt {
+		font-size: 12px;
 		color: var(--text-muted);
 	}
 
@@ -677,7 +661,7 @@
 	}
 
 	.pod-observations summary {
-		padding: 8px 16px;
+		padding: 8px 0 0;
 		color: var(--text-muted);
 		cursor: pointer;
 	}
@@ -698,12 +682,12 @@
 		border-bottom: 1px solid var(--border-subtle);
 	}
 
-	.pod-diagnosis-problem .pod-observations .pod-obs-row {
-		border-top: 1px solid var(--border-subtle);
+	.pod-observations .pod-obs-row {
+		padding: 10px 0 0;
 	}
 
 	.pod-obs-row {
-		padding: 12px 16px;
+		padding-bottom: 10px;
 		overflow-wrap: anywhere;
 	}
 
@@ -715,16 +699,29 @@
 
 	.pod-obs-actions {
 		display: flex;
-		gap: 8px;
+		gap: 4px 14px;
 		align-items: center;
 		flex-wrap: wrap;
-		margin-top: 12px;
+		margin-top: 6px;
+	}
+
+	.pod-obs-actions .hdr-btn, .container-meta .hdr-btn {
+		border: 0;
+		background: transparent;
+		padding: 0;
+		color: var(--link);
+		height: 24px;
+	}
+
+	.pod-obs-actions .hdr-btn:hover, .container-meta .hdr-btn:hover:not(:disabled) {
+		background: transparent;
+		text-decoration: underline;
 	}
 
 	.pod-obs-actions .hdr-btn {
 		max-width: 100%;
 		height: auto;
-		min-height: 28px;
+		min-height: 24px;
 		white-space: normal;
 		overflow-wrap: anywhere;
 	}
@@ -743,6 +740,14 @@
 	.pod-obs-termination {
 		font-size: 12px;
 		color: var(--text-muted);
+	}
+
+	.pod-check {
+		margin: 6px 0 0;
+		color: var(--text-muted);
+		font-size: 12px;
+		line-height: 1.5;
+		overflow-wrap: anywhere;
 	}
 
 	.pod-obs-source {

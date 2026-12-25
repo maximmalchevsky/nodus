@@ -258,6 +258,10 @@ export function calculatePodReason(pod: RawResource): string {
 	return status.reason || condition?.reason || '—';
 }
 
+export function podStatusLabel({ status, statusClass }: ReturnType<typeof calculatePodStatus>): string {
+	return status === 'Running' && statusClass === 'status-warn' ? 'Not ready' : status;
+}
+
 export function calculatePodStatus(pod: RawResource): { status: string; statusClass: string } {
 	if (pod.metadata.deletionTimestamp) {
 		return { status: 'Terminating', statusClass: 'status-warn' };
@@ -343,6 +347,70 @@ export function formatIngressEndpoints(status?: Record<string, any>): string {
 	const ing = status?.loadBalancer?.ingress;
 	if (!Array.isArray(ing) || ing.length === 0) return '—';
 	return ing.map((i: any) => i.ip || i.hostname).filter(Boolean).join(', ') || '—';
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
+}
+
+function compareText(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function formatNetworkPolicyPodSelector(selector: unknown): string {
+	if (selector === undefined || selector === null) return '—';
+	if (!isPlainRecord(selector)) return '<invalid>';
+
+	for (const key of Object.keys(selector)) {
+		if (key !== 'matchLabels' && key !== 'matchExpressions') return '<invalid>';
+	}
+
+	const parts: string[] = [];
+
+	const rawLabels = selector.matchLabels;
+	if (rawLabels !== undefined && rawLabels !== null) {
+		if (!isPlainRecord(rawLabels)) return '<invalid>';
+		const labelKeys = Object.keys(rawLabels).sort(compareText);
+		for (const key of labelKeys) {
+			const val = rawLabels[key];
+			if (!key || typeof val !== 'string') return '<invalid>';
+			parts.push(`${key}=${val}`);
+		}
+	}
+
+	const rawExpressions = selector.matchExpressions;
+	if (rawExpressions !== undefined && rawExpressions !== null) {
+		if (!Array.isArray(rawExpressions)) return '<invalid>';
+		const exprParts: string[] = [];
+		for (const entry of rawExpressions) {
+			if (!isPlainRecord(entry)) return '<invalid>';
+			for (const field of Object.keys(entry)) {
+				if (field !== 'key' && field !== 'operator' && field !== 'values') return '<invalid>';
+			}
+			const { key, operator, values } = entry;
+			if (typeof key !== 'string' || !key || typeof operator !== 'string') return '<invalid>';
+			if (operator === 'In' || operator === 'NotIn') {
+				if (!Array.isArray(values) || values.length === 0 || !values.every((v) => typeof v === 'string')) {
+					return '<invalid>';
+				}
+				const sortedValues = [...values].sort(compareText);
+				exprParts.push(`${key} ${operator} (${sortedValues.join(',')})`);
+			} else if (operator === 'Exists' || operator === 'DoesNotExist') {
+				if (values !== undefined && (!Array.isArray(values) || values.length > 0)) {
+					return '<invalid>';
+				}
+				exprParts.push(`${key} ${operator}`);
+			} else {
+				return '<invalid>';
+			}
+		}
+		exprParts.sort(compareText);
+		parts.push(...exprParts);
+	}
+
+	return parts.length > 0 ? parts.join(', ') : '<all>';
 }
 
 const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
@@ -479,7 +547,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 				id: 'lastSeen',
 				header: 'Посл. событие',
 				accessor: (item) =>
-					formatAge((item as any).lastTimestamp || (item as any).eventTime || item.metadata.creationTimestamp)
+					formatAge((item as any).series?.lastObservedTime || (item as any).lastTimestamp || (item as any).eventTime || item.metadata.creationTimestamp)
 			},
 			{
 				id: 'type',
@@ -501,6 +569,11 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 					if (!inv) return '—';
 					return `${inv.kind || ''}/${inv.name || ''}`;
 				}
+			},
+			{
+				id: 'count',
+				header: 'Кол-во',
+				accessor: (item) => (item.series as { count?: number } | undefined)?.count || Number(item.count) || 1
 			},
 			{
 				id: 'message',
@@ -547,10 +620,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			{
 				id: 'status',
 				header: 'Статус',
-				accessor: (item) => {
-					const { status, statusClass } = calculatePodStatus(item);
-					return status === 'Running' && statusClass === 'status-warn' ? 'Not ready' : status;
-				},
+				accessor: (item) => podStatusLabel(calculatePodStatus(item)),
 				renderClass: (item) => calculatePodStatus(item).statusClass
 			},
 			{
@@ -1082,15 +1152,7 @@ const SCHEMAS: Record<ResourceKind, ResourceSchema> = {
 			{
 				id: 'podSelector',
 				header: 'Pod Selector',
-				accessor: (item) => {
-					const match = (item.spec as any)?.podSelector?.matchLabels;
-					if (match && Object.keys(match).length > 0) {
-						return Object.entries(match)
-							.map(([k, v]) => `${k}=${v}`)
-							.join(', ');
-					}
-					return '<all>';
-				}
+				accessor: (item) => formatNetworkPolicyPodSelector((item.spec as Record<string, unknown> | undefined)?.podSelector)
 			},
 			{
 				id: 'age',

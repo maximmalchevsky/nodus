@@ -1,0 +1,30 @@
+/* Column Headers */
+"Name" = "Имя";
+"Namespace" = "Namespace";
+"Status" = "Статус";
+"Ready" = "Ready";
+"Restarts" = "Рестарты";
+"Node" = "Node";
+"IP" = "IP";
+"Age" = "Возраст";
+
+/* Table Accessibility & Actions */
+"Pods" = "Pods";
+"Copy Pod Name" = "Копировать имя Pod";
+"Show Inspector" = "Показать инспектор";
+"Containers: %@" = "Контейнеры: %@";
+
+/* Status Accessibility */
+"Healthy" = "В норме";
+"In progress" = "В процессе";
+"Completed" = "Завершён";
+"Error" = "Ошибка";
+"Unknown" = "Неизвестно";
+"Status, %@" = "Статус, %@";
+
+/* Age Formats */
+"%llds" = "%llds";
+"%lldm" = "%lldm";
+"%lldh" = "%lldh";
+"%lldd" = "%lldd";
+"%lldy" = "%lldy";

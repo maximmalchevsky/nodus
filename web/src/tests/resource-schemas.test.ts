@@ -264,4 +264,63 @@ describe('Resource Schemas & 17 Kinds Registry', () => {
 		]);
 		expect(eventSummary).toEqual({ text: '1 Normal', attention: '1 Warning', attentionTone: 'warn' });
 	});
+
+	it('formats NetworkPolicy podSelector deterministically for matchLabels, matchExpressions, empty {}, and malformed selectors', () => {
+		const podSelectorCol = getSchema('networkpolicies').columns.find((c) => c.id === 'podSelector')!;
+		const fmt = (podSelector: unknown) =>
+			podSelectorCol.accessor({
+				apiVersion: 'networking.k8s.io/v1',
+				kind: 'NetworkPolicy',
+				metadata: { name: 'np', namespace: 'apps' },
+				spec: podSelector === Symbol.for('omit') ? {} : ({ podSelector } as any)
+			});
+
+		// Genuine empty selectors render <all>.
+		expect(fmt({})).toBe('<all>');
+		expect(fmt({ matchLabels: {} })).toBe('<all>');
+		expect(fmt({ matchExpressions: [] })).toBe('<all>');
+		expect(fmt({ matchLabels: {}, matchExpressions: [] })).toBe('<all>');
+
+		// Fixture allow-backend-ingress expression-only selector must NOT render <all>.
+		expect(
+			fmt({
+				matchExpressions: [{ key: 'app', operator: 'In', values: ['backend'] }]
+			})
+		).toBe('app In (backend)');
+
+		// Mixed matchLabels + matchExpressions with all 4 operators, deterministic ordering.
+		expect(
+			fmt({
+				matchLabels: { tier: 'web', app: 'frontend' },
+				matchExpressions: [
+					{ key: 'legacy', operator: 'DoesNotExist', values: [] },
+					{ key: 'env', operator: 'NotIn', values: ['prod', 'dev'] },
+					{ key: 'canary', operator: 'Exists' },
+					{ key: 'app', operator: 'In', values: ['web', 'api'] }
+				]
+			})
+		).toBe('app=frontend, tier=web, app In (api,web), canary Exists, env NotIn (dev,prod), legacy DoesNotExist');
+
+		// Missing / unknown / malformed selectors must NEVER render <all>.
+		expect(fmt(Symbol.for('omit'))).toBe('—');
+		expect(fmt(null)).toBe('—');
+		expect(fmt('invalid')).toBe('<invalid>');
+		expect(fmt([])).toBe('<invalid>');
+		expect(fmt({ unknownField: true })).toBe('<invalid>');
+		expect(fmt({ matchLabels: ['a'] })).toBe('<invalid>');
+		expect(fmt({ matchLabels: { app: 42 } })).toBe('<invalid>');
+		expect(fmt({ matchLabels: { '': 'x' } })).toBe('<invalid>');
+		expect(fmt({ matchExpressions: 'bad' })).toBe('<invalid>');
+		expect(fmt({ matchExpressions: [{ key: 'app', operator: 'Gt', values: ['1'] }] })).toBe('<invalid>');
+		expect(fmt({ matchExpressions: [{ key: 'app', operator: 'In', values: [] }] })).toBe('<invalid>');
+		expect(fmt({ matchExpressions: [{ key: 'app', operator: 'In' }] })).toBe('<invalid>');
+		expect(fmt({ matchExpressions: [{ key: 'app', operator: 'Exists', values: ['x'] }] })).toBe('<invalid>');
+		expect(fmt({ matchExpressions: [{ key: 'app', operator: 'DoesNotExist', values: ['x'] }] })).toBe('<invalid>');
+		expect(
+			fmt({
+				matchLabels: { app: 'frontend' },
+				matchExpressions: [{ key: 'bad', operator: 'Unknown' }]
+			})
+		).toBe('<invalid>');
+	});
 });

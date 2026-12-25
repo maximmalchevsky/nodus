@@ -1,4 +1,5 @@
 export interface ClusterSummary {
+	version?: string;
 	id: string;
 	displayName: string;
 	context: string;
@@ -59,10 +60,13 @@ export type APIErrorCode =
 	| 'RESOURCE_CHANGED'
 	| 'INTERNAL';
 
+export type APIErrorSource = 'kubernetes' | 'session' | 'nodus';
+
 export interface APIErrorDetail {
 	code: APIErrorCode | string;
 	message: string;
 	requestId?: string;
+	source?: APIErrorSource;
 }
 
 export interface APIErrorResponse {

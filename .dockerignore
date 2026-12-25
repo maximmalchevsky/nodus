@@ -28,6 +28,7 @@ kubeconfig.*
 web/node_modules
 web/.svelte-kit
 web/build
+macos
 
 # Embedded frontend assets (prevent stale host hashes from polluting context)
 internal/web/assets

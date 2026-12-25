@@ -159,8 +159,8 @@ func workloadPatch(ctx context.Context, client rest.Interface, i WorkloadIntent,
 	request := client.Patch(types.JSONPatchType).Namespace(i.Namespace).Resource(i.Resource).Name(i.Name).MaxRetries(0)
 	if i.Action == "scale" {
 		request.SubResource("scale")
-		patch = append(patch, workloadPatchOp{"replace", "/spec/replicas", *i.Replicas})
-	} else if previous.annotations == nil {
+		patch = append(patch, workloadPatchOp{"add", "/spec/replicas", *i.Replicas})
+	} else if len(previous.annotations) == 0 {
 		patch = append(patch, workloadPatchOp{"add", "/spec/template/metadata/annotations", map[string]string{restartAnnotationKey: version.RestartAnnotation}})
 	} else {
 		patch = append(patch, workloadPatchOp{"add", "/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt", version.RestartAnnotation})

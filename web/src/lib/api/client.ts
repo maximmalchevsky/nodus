@@ -10,21 +10,31 @@ import type {
 	Settings,
 	APIErrorResponse,
 	APIErrorCode,
+	APIErrorSource,
 	SecretRevealRequest,
 	SecretRevealResponse
 } from './types';
+
+function parseErrorSource(raw: unknown): APIErrorSource | undefined {
+	if (raw === 'kubernetes' || raw === 'session' || raw === 'nodus') {
+		return raw;
+	}
+	return undefined;
+}
 
 export class ApiClientError extends Error {
 	status: number;
 	code: APIErrorCode | string;
 	requestId?: string;
+	source?: APIErrorSource;
 
-	constructor(status: number, code: string, message: string, requestId?: string) {
+	constructor(status: number, code: string, message: string, requestId?: string, source?: APIErrorSource) {
 		super(message);
 		this.name = 'ApiClientError';
 		this.status = status;
 		this.code = code;
 		this.requestId = requestId;
+		this.source = source;
 	}
 }
 
@@ -80,6 +90,7 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
 	let code = 'INTERNAL';
 	let message = `HTTP ${res.status}: ${res.statusText}`;
 	let requestId: string | undefined;
+	let source: APIErrorSource | undefined;
 
 	try {
 		const text = await res.text();
@@ -89,13 +100,14 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
 				code = json.error.code || code;
 				message = json.error.message || message;
 				requestId = json.error.requestId;
+				source = parseErrorSource(json.error.source);
 			}
 		}
 	} catch {
 		// Non-JSON or empty response
 	}
 
-	return new ApiClientError(res.status, code, message, requestId);
+	return new ApiClientError(res.status, code, message, requestId, source);
 }
 
 export async function request<T>(
@@ -120,10 +132,14 @@ export async function request<T>(
 
 	if (!res.ok) {
 		const err = await parseErrorResponse(res);
-		// Single retry if session expired or backend restarted
+		// Single retry only for expired session / auth failures, never for 403/FORBIDDEN or non-session sources.
 		if (
 			requiresCsrf &&
 			!retried &&
+			res.status !== 403 &&
+			err.code !== 'FORBIDDEN' &&
+			err.source !== 'kubernetes' &&
+			err.source !== 'nodus' &&
 			(res.status === 401 || err.code === 'UNAUTHORIZED' || err.code === 'INVALID_REQUEST')
 		) {
 			invalidateSession();
@@ -177,8 +193,11 @@ export const api = {
 		);
 	},
 
-	async getClusters(): Promise<ClusterSummary[]> {
-		const res = await request<{ items: ClusterSummary[] }>('/api/v1/clusters');
+	async getClusters(signal?: AbortSignal): Promise<ClusterSummary[]> {
+		const res = await request<{ items: ClusterSummary[] }>(
+			'/api/v1/clusters',
+			signal ? { signal } : undefined
+		);
 		return res.items || [];
 	},
 

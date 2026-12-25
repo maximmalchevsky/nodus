@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { ArrowLeft, ExternalLink, Globe, Keyboard, Monitor, Moon, RotateCcw, Rows2, Rows3, Sun } from '@lucide/svelte';
 	import { settingsStore, settingsLoading, settingsError, saveSettings } from '$lib/stores/settings';
-	import { localeStore, setLocale, t, type AppLocale } from '$lib/i18n';
+	import { localeStore, setLocale, t, tr, type AppLocale } from '$lib/i18n';
 	import {
 		DEFAULT_KEYBINDINGS,
 		KEYBINDING_ACTIONS,
@@ -65,6 +65,9 @@
 	function startEditingKeybinding(actionId: KeybindingActionId) {
 		editingAction = actionId;
 		keybindingError = null;
+		void tick().then(() => {
+			document.querySelector<HTMLElement>(`[data-shortcut-kbd="${actionId}"]`)?.focus({ preventScroll: true });
+		});
 	}
 
 	function restoreEditFocus(actionId: KeybindingActionId) {
@@ -83,13 +86,28 @@
 	function handleCaptureKeydown(event: KeyboardEvent) {
 		const targetAction = editingAction;
 		if (!targetAction) return;
-		event.preventDefault();
-		event.stopPropagation();
-		event.stopImmediatePropagation?.();
 		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			event.stopImmediatePropagation?.();
 			cancelEditingKeybinding();
 			return;
 		}
+		if (event.key === 'Tab') {
+			return;
+		}
+		if (
+			event.target instanceof HTMLButtonElement &&
+			!event.ctrlKey &&
+			!event.metaKey &&
+			!event.altKey &&
+			(event.key === 'Enter' || event.key === ' ')
+		) {
+			return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		event.stopImmediatePropagation?.();
 		const captured = captureBindingFromEvent(event, isMac);
 		if (!captured) return;
 
@@ -130,18 +148,20 @@
 			return;
 		}
 		keybindingError = null;
+		restoreEditFocus(actionId);
 	}
 
 	function handleResetAll() {
 		resetAllKeybindings();
 		editingAction = null;
 		keybindingError = null;
+		restoreEditFocus(KEYBINDING_ACTIONS[0].id);
 	}
 </script>
 
 <div class="settings-scroll">
 	<div class="settings-content">
-		<header class="page-header-row">
+		<header class="page-header-row settings-header">
 			<h1 class="page-title">{t(loc, 'settings')}</h1>
 			<a href="/clusters" class="hdr-btn hdr-btn-quiet">
 				<ArrowLeft size={14} aria-hidden="true" />{t(loc, 'backToConnections')}
@@ -149,7 +169,11 @@
 		</header>
 
 		<div class="setting-row" role="group" aria-labelledby="locale-legend">
-			<span id="locale-legend" class="row-legend"><Globe size={14} aria-hidden="true" />{t(loc, 'languageLegend')}</span>
+			<span id="locale-legend" class="row-legend">
+				<Globe size={14} aria-hidden="true" />
+				<span>{tr(loc, 'Язык', 'Language')}</span>
+				<span class="row-hint">{tr(loc, 'применяется сразу', 'applied immediately')}</span>
+			</span>
 			<div class="options">
 				{#each languages as item (item.value)}
 					<label>
@@ -166,16 +190,16 @@
 			</div>
 		</div>
 
-		<form onsubmit={handleSubmit} onchange={() => (saved = false)}>
+		<form class="settings-form" onsubmit={handleSubmit} onchange={() => (saved = false)}>
 			<fieldset class="settings-fieldset" disabled={$settingsLoading}>
 				<legend class="sr-only">{t(loc, 'themeLegend')}</legend>
 				<div class="setting-row" role="group" aria-labelledby="theme-legend">
-					<span id="theme-legend" class="row-legend">{t(loc, 'themeLegend')}</span>
+					<span id="theme-legend" class="row-legend">{tr(loc, 'Тема', 'Theme')}</span>
 					<div class="options">
 						{#each themes as theme (theme.value)}
 							<label>
 								<input type="radio" name="theme" value={theme.value} bind:group={formTheme} />
-								<span><theme.icon size={16} aria-hidden="true" />{theme.label}</span>
+								<span><theme.icon size={14} aria-hidden="true" />{theme.label}</span>
 							</label>
 						{/each}
 					</div>
@@ -185,12 +209,12 @@
 			<fieldset class="settings-fieldset" disabled={$settingsLoading}>
 				<legend class="sr-only">{t(loc, 'densityLegend')}</legend>
 				<div class="setting-row" role="group" aria-labelledby="density-legend">
-					<span id="density-legend" class="row-legend">{t(loc, 'densityLegend')}</span>
+					<span id="density-legend" class="row-legend">{tr(loc, 'Плотность', 'Density')}</span>
 					<div class="options">
 						{#each densities as density (density.value)}
 							<label>
 								<input type="radio" name="density" value={density.value} bind:group={formDensity} />
-								<span><density.icon size={16} aria-hidden="true" />{density.label}</span>
+								<span><density.icon size={14} aria-hidden="true" />{density.label}</span>
 							</label>
 						{/each}
 					</div>
@@ -199,9 +223,9 @@
 
 			<div class="actions">
 				{#if $settingsError}
-					<p role="alert">{$settingsError}</p>
+					<p class="status-msg" role="alert">{$settingsError}</p>
 				{:else}
-					<p role="status">{saved && !changed ? t(loc, 'settingsSaved') : ''}</p>
+					<p class="status-msg" role="status">{saved && !changed ? t(loc, 'settingsSaved') : ''}</p>
 				{/if}
 				<button type="submit" class="btn btn-primary" disabled={$settingsLoading || !changed}>
 					{$settingsLoading ? t(loc, 'saving') : t(loc, 'save')}
@@ -211,9 +235,11 @@
 
 		<section class="shortcuts-section" aria-labelledby="shortcuts-title">
 			<div class="shortcuts-header">
-				<div>
+				<div class="shortcuts-head-text">
 					<h2 id="shortcuts-title"><Keyboard size={14} aria-hidden="true" />{t(loc, 'shortcutsTitle')}</h2>
-					<p class="shortcuts-desc">{t(loc, 'shortcutsDesc')}</p>
+					<p class="shortcuts-desc">
+						{tr(loc, 'Нажмите Esc, чтобы отменить запись сочетания.', 'Press Esc to cancel recording a shortcut.')}
+					</p>
 				</div>
 				<button
 					type="button"
@@ -236,19 +262,26 @@
 					{@const current = kb[action.id]}
 					{@const isEditing = editingAction === action.id}
 					{@const isModified = bindingSignature(current) !== bindingSignature(DEFAULT_KEYBINDINGS[action.id])}
+					{@const actionLabel = loc === 'en' ? action.labelEn : action.labelRu}
+					{@const actionHint = loc === 'en' ? action.hintEn : action.hintRu}
 					<div class="shortcut-row" role="listitem" data-shortcut-action={action.id}>
-						<div class="shortcut-meta">
-							<div class="shortcut-name">{loc === 'en' ? action.labelEn : action.labelRu}</div>
-							<div class="shortcut-hint">{loc === 'en' ? action.hintEn : action.hintRu}</div>
+						<div class="shortcut-meta" title={actionHint}>
+							<span class="shortcut-name">{actionLabel}</span>
 						</div>
 						<div class="shortcut-controls">
-							<kbd class="shortcut-kbd" class:recording={isEditing}>
+							<kbd
+								class="shortcut-kbd"
+								class:recording={isEditing}
+								data-shortcut-kbd={action.id}
+								tabindex="-1"
+								aria-live={isEditing ? 'polite' : undefined}
+							>
 								{isEditing ? t(loc, 'shortcutPressKeys') : formatShortcut(current, isMac)}
 							</kbd>
 							{#if isEditing}
 								<button
 									type="button"
-									class="hdr-btn hdr-btn-quiet"
+									class="hdr-btn hdr-btn-quiet shortcut-action-btn"
 									onclick={cancelEditingKeybinding}
 								>
 									{t(loc, 'shortcutCancel')}
@@ -256,55 +289,70 @@
 							{:else}
 								<button
 									type="button"
-									class="hdr-btn"
+									class="hdr-btn shortcut-action-btn"
 									data-testid={`edit-shortcut-${action.id}`}
 									onclick={() => startEditingKeybinding(action.id)}
 								>
 									{t(loc, 'shortcutChange')}
 								</button>
 							{/if}
-							{#if isModified}
-								<button
-									type="button"
-									class="hdr-btn hdr-btn-quiet"
-									data-testid={`reset-shortcut-${action.id}`}
-									onclick={() => handleResetOne(action.id)}
-									title={t(loc, 'shortcutResetOne')}
-								>
-									{t(loc, 'shortcutResetOne')}
-								</button>
-							{/if}
+							<span class="shortcut-reset-slot">
+								{#if isModified}
+									<button
+										type="button"
+										class="hdr-btn hdr-btn-quiet"
+										data-testid={`reset-shortcut-${action.id}`}
+										onclick={() => handleResetOne(action.id)}
+										title={t(loc, 'shortcutResetOne')}
+									>
+										{t(loc, 'shortcutResetOne')}
+									</button>
+								{/if}
+							</span>
 						</div>
 					</div>
 				{/each}
 			</div>
 		</section>
 
-		<section aria-labelledby="about-title">
-			<h2 id="about-title">{t(loc, 'aboutNodusTitle')}</h2>
-			<p>{t(loc, 'aboutNodusDesc')}</p>
-			<a href="/licenses/lucide.txt" target="_blank" rel="noreferrer" class="res-link">
-				{t(loc, 'lucideLicenses')}
-				<ExternalLink size={12} aria-hidden="true" />
-			</a>
+		<section class="about-section" aria-labelledby="about-title">
+			<div class="about-row">
+				<h2 id="about-title">{t(loc, 'aboutNodusTitle')}</h2>
+				<p class="about-desc">{tr(loc, 'Локальная консоль Kubernetes.', 'Local Kubernetes console.')}</p>
+				<a href="/licenses/lucide.txt" target="_blank" rel="noreferrer" class="res-link about-link">
+					<span>{tr(loc, 'Лицензии Lucide', 'Lucide licenses')}</span>
+					<ExternalLink size={12} aria-hidden="true" />
+				</a>
+				<a href="/licenses/xterm.txt" target="_blank" rel="noreferrer" class="res-link about-link">xterm.js <ExternalLink size={12} aria-hidden="true" /></a>
+				<a href="/licenses/xterm-addon-fit.txt" target="_blank" rel="noreferrer" class="res-link about-link">FitAddon <ExternalLink size={12} aria-hidden="true" /></a>
+			</div>
 		</section>
 	</div>
 </div>
 
 <style>
 	.settings-scroll {
+		flex: 1;
+		min-width: 0;
 		min-height: 0;
 		overflow-y: auto;
-		padding: 16px 20px 32px;
+		overflow-x: hidden;
+		padding: 14px 16px 24px;
 	}
 
 	.settings-content {
-		max-width: 720px;
+		max-width: 680px;
+		width: 100%;
+		min-width: 0;
 	}
 
-	header {
-		padding-bottom: 12px;
+	.settings-header {
+		padding-bottom: 10px;
 		border-bottom: 1px solid var(--border);
+	}
+
+	.settings-form {
+		min-width: 0;
 	}
 
 	.settings-fieldset {
@@ -318,9 +366,9 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
+		gap: 8px 14px;
 		min-width: 0;
-		padding: 16px 0;
+		padding: 10px 0;
 		border-bottom: 1px solid var(--border-subtle);
 	}
 
@@ -328,22 +376,33 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
+		font-size: 12.5px;
 		font-weight: 500;
 		color: var(--text-bright);
+		min-width: 0;
 		flex-shrink: 0;
 	}
 
+	.row-hint {
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--text-dim);
+	}
+
 	.options {
-		display: flex;
+		display: inline-flex;
 		border: 1px solid var(--border);
 		border-radius: var(--radius-md);
 		padding: 2px;
 		gap: 2px;
+		max-width: 100%;
+		min-width: 0;
 	}
 
 	label {
 		position: relative;
-		flex: 1;
+		flex: 1 1 auto;
+		min-width: 0;
 	}
 
 	input {
@@ -359,16 +418,18 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		gap: 6px;
-		padding: 0 12px;
-		min-height: 28px;
+		gap: 5px;
+		padding: 0 10px;
+		min-height: 26px;
 		border-radius: var(--radius-sm);
 		font-size: 12px;
 		color: var(--text-muted);
+		white-space: nowrap;
 	}
 
 	input:hover + span {
 		background: var(--bg-hover);
+		color: var(--text);
 	}
 
 	input:checked + span {
@@ -379,19 +440,32 @@
 
 	input:focus-visible + span {
 		outline: 2px solid var(--focus-color);
+		outline-offset: -2px;
 	}
 
 	.actions {
 		display: flex;
 		align-items: center;
 		justify-content: flex-end;
-		gap: 12px;
-		padding: 16px 0 20px;
+		gap: 10px;
+		min-height: 44px;
+		padding: 8px 0 12px;
 		font-size: 12px;
 	}
 
-	[role="status"] { color: var(--status-running); }
-	[role="alert"] { color: var(--status-error); overflow-wrap: anywhere; }
+	.status-msg {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	[role='status'] {
+		color: var(--status-running);
+	}
+
+	[role='alert'] {
+		color: var(--status-error);
+		overflow-wrap: anywhere;
+	}
 
 	.btn:disabled {
 		background: var(--bg-subtle);
@@ -401,32 +475,44 @@
 	}
 
 	.shortcuts-section {
-		margin-bottom: 20px;
+		padding-top: 14px;
+		padding-bottom: 14px;
+		border-top: 1px solid var(--border);
+		min-width: 0;
 	}
 
 	.shortcuts-header {
 		display: flex;
-		align-items: flex-start;
+		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
+		gap: 8px 12px;
 		flex-wrap: wrap;
+		margin-bottom: 8px;
+	}
+
+	.shortcuts-head-text {
+		min-width: 0;
+		flex: 1 1 200px;
 	}
 
 	.shortcuts-header h2 {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		margin-bottom: 4px;
+		margin-bottom: 2px;
 	}
 
 	.shortcuts-desc {
-		font-size: 12px;
+		font-size: 11.5px;
 		color: var(--text-muted);
 	}
 
 	.shortcut-error {
 		font-size: 12px;
-		margin: 4px 0;
+		margin: 0 0 6px;
+		padding: 4px 8px;
+		border-left: 2px solid var(--status-error);
+		background: var(--badge-danger-bg);
 	}
 
 	.shortcuts-list {
@@ -439,60 +525,87 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
-		padding: 10px 0;
+		gap: 8px 12px;
+		min-height: 36px;
+		padding: 5px 0;
 		border-bottom: 1px solid var(--border-subtle);
-		flex-wrap: wrap;
 	}
 
 	.shortcut-meta {
-		min-width: 180px;
-		flex: 1;
+		min-width: 0;
+		flex: 1 1 180px;
 	}
 
 	.shortcut-name {
+		display: block;
 		font-size: 12.5px;
 		font-weight: 500;
 		color: var(--text-bright);
-	}
-
-	.shortcut-hint {
-		font-size: 11.5px;
-		color: var(--text-dim);
-		margin-top: 2px;
+		overflow-wrap: anywhere;
 	}
 
 	.shortcut-controls {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		flex-wrap: wrap;
+		flex-shrink: 0;
+		min-width: 0;
 	}
 
 	.shortcut-kbd {
 		font-family: var(--font-mono);
 		font-size: 11.5px;
 		padding: 3px 8px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		background: var(--bg-subtle);
 		color: var(--text-bright);
-		min-width: 68px;
+		min-width: 72px;
+		max-width: 100%;
 		text-align: center;
+		white-space: nowrap;
 	}
 
 	.shortcut-kbd.recording {
 		border-color: var(--accent);
 		box-shadow: 0 0 0 2px var(--focus-ring);
+		outline: none;
 	}
 
-	section {
-		display: grid;
-		gap: 8px;
-		padding-top: 20px;
+	.shortcut-action-btn {
+		min-width: 84px;
+	}
+
+	.shortcut-reset-slot {
+		display: inline-flex;
+		align-items: center;
+		justify-content: flex-end;
+		min-width: 62px;
+	}
+
+	.about-section {
+		padding-top: 12px;
 		border-top: 1px solid var(--border);
 		font-size: 12px;
 		color: var(--text-muted);
+	}
+
+	.about-row {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 4px 12px;
+	}
+
+	.about-desc {
+		color: var(--text-muted);
+		font-size: 12px;
+	}
+
+	.about-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		margin-left: auto;
+		font-size: 12px;
+		white-space: nowrap;
 	}
 
 	h2 {
@@ -501,29 +614,74 @@
 		color: var(--text-bright);
 	}
 
-	.res-link {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		justify-self: start;
-	}
-
 	@media (max-width: 768px) {
-		.settings-scroll { padding: 12px 16px 24px; }
-		label span { min-height: 40px; padding: 0 8px; }
+		.settings-scroll {
+			padding: 12px 12px 20px;
+		}
+
+		label span {
+			min-height: 40px;
+			padding: 0 10px;
+		}
+
+		.actions .btn,
+		.shortcuts-header .hdr-btn,
+		.shortcut-controls .hdr-btn {
+			min-height: 40px;
+		}
 	}
 
 	@media (max-width: 560px) {
 		.setting-row {
 			flex-direction: column;
 			align-items: stretch;
-			gap: 8px;
+			gap: 6px;
+		}
+
+		.options {
+			display: flex;
+			width: 100%;
 		}
 
 		label span {
+			padding: 0 6px;
+		}
+
+		.shortcut-row {
 			flex-direction: column;
-			gap: 4px;
-			padding: 8px 4px;
+			align-items: stretch;
+			gap: 6px;
+			padding: 8px 0;
+		}
+
+		.shortcut-meta {
+			flex: none;
+		}
+
+		.shortcut-controls {
+			flex-wrap: wrap;
+		}
+
+		.shortcut-kbd {
+			min-width: 96px;
+		}
+
+		.shortcut-reset-slot {
+			min-width: 0;
+		}
+
+		.about-link {
+			margin-left: 0;
+		}
+	}
+
+	@media (max-width: 400px) {
+		.options {
+			flex-wrap: wrap;
+		}
+
+		label {
+			flex: 1 1 90px;
 		}
 	}
 </style>

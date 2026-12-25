@@ -12,11 +12,13 @@
 		apiVersion: string;
 		action: ActionKind;
 		target?: {namespace: string; name: string; uid: string; replicas?: number};
+		initialYaml?: string;
+		expectedResourceVersion?: string;
 		onClose: () => void;
 		onAccepted: () => void;
 		onReload: () => void;
 	}
-	let {clusterId, clusterLabel, resource, kind, apiVersion, action, target, onClose, onAccepted, onReload}: Props = $props();
+	let {clusterId, clusterLabel, resource, kind, apiVersion, action, target, initialYaml, expectedResourceVersion, onClose, onAccepted, onReload}: Props = $props();
 	let loc = $derived($localeStore);
 	let modal: HTMLDialogElement;
 	let namespace = $state('');
@@ -38,7 +40,7 @@
 	let changes = $derived(preview && action === 'edit' ? compare(preview.before, preview.after) : []);
 
 	onMount(() => {
-		if (action === 'edit') yaml = manifestTemplate();
+		if (action === 'edit') yaml = initialYaml ?? manifestTemplate();
 		if (action === 'scale') replicas = target?.replicas;
 		modal.showModal();
 	});
@@ -61,6 +63,7 @@
 		}
 		const next: ResourceActionIntent = {action, resource, namespace: currentNamespace, name: currentName};
 		if (target?.uid) next.expectedUid = target.uid;
+		if (action === 'edit' && expectedResourceVersion) next.expectedResourceVersion = expectedResourceVersion;
 		if (manifestAction) {
 			if (!yaml.trim() || new TextEncoder().encode(yaml).length > 128 * 1024) {
 				error = tr(loc, 'Введите один YAML-документ размером до 128 КиБ.', 'Enter a single YAML document up to 128 KiB.');
@@ -141,6 +144,7 @@
 	function actionError(e: unknown, fallback: string): string {
 		if (!(e instanceof ApiClientError)) return fallback;
 		if (e.status === 409) return tr(loc, 'Ресурс изменился или подтверждение больше не действует. Перечитайте данные и получите новый предпросмотр.', 'Resource changed or confirmation expired. Reload data and get a new preview.');
+		if (e.status === 403 && e.code === 'CLUSTER_PROTECTED') return tr(loc, 'Кластер защищён от изменений. Отключите защиту в параметрах подключения.', 'This cluster is protected against changes. Unlock it in connection settings.');
 		if (e.status === 403) return tr(loc, 'Операция запрещена. Проверьте режим Nodus, сессию и права Kubernetes.', 'Operation denied. Check Nodus mode, session and Kubernetes permissions.');
 		return e.message || fallback;
 	}

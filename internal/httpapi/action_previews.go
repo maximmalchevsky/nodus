@@ -39,6 +39,7 @@ type actionPreviewState struct {
 	UID               string
 	ResourceVersion   string
 	RestartAnnotation string
+	GitOpsRequestTime string
 }
 
 type actionPreview struct {
@@ -119,5 +120,15 @@ func validActionPreviewBinding(binding actionPreviewBinding) bool {
 
 func (s *Server) handleCapabilities(c fiber.Ctx) error {
 	c.Set("Cache-Control", "no-store")
-	return c.JSON(fiber.Map{"resourceActions": s.cfg.EnableResourceActions, "portForward": s.cfg.PortForward != nil})
+	features := fiber.Map{"resourceActions": s.cfg.EnableResourceActions, "portForward": s.cfg.PortForward != nil}
+	if s.cfg.EnableExec {
+		features["exec"] = true
+	}
+	if s.prometheus != nil {
+		features["prometheus"] = true
+	}
+	if s.loki != nil {
+		features["loki"] = true
+	}
+	return c.JSON(features)
 }

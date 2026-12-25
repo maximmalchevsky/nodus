@@ -27,6 +27,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/clientcmd"
@@ -39,6 +40,7 @@ type FakeK8sServer struct {
 	URL           string
 	Token         string
 	apiDiscovery  *apiFixtureData
+	helmScenarios atomic.Bool
 	mu            sync.RWMutex
 	mutationCount int64 // Atomic counter to prove Kube receives ONLY read-only GET requests
 
@@ -52,6 +54,14 @@ type FakeK8sServer struct {
 	configMaps               []corev1.ConfigMap
 	resourceActionScenarios  bool
 	telemetryScenarios       bool
+	prometheusScenarios      atomic.Bool
+	lokiScenarios            atomic.Bool
+	accessScenarios          atomic.Bool
+	incidentScenarios        atomic.Bool
+	storageScenarios         atomic.Bool
+	operationsScenarios      atomic.Bool
+	reliabilityScenarios     atomic.Bool
+	lokiProxyRequests        atomic.Int64
 	certificateScenarios     atomic.Bool
 	portForwardScenarios     atomic.Bool
 	networkRelationScenarios atomic.Bool
@@ -608,7 +618,7 @@ func (f *FakeK8sServer) checkAuth(r *http.Request) bool {
 }
 
 func (f *FakeK8sServer) handleVersion(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !f.isNonPersistentLokiSSAR(r) {
 		atomic.AddInt64(&f.mutationCount, 1)
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -622,7 +632,7 @@ func (f *FakeK8sServer) handleVersion(w http.ResponseWriter, r *http.Request) {
 
 // handleK8sRoot routes requests for all 17 canonical Kubernetes resources.
 func (f *FakeK8sServer) handleK8sRoot(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !f.isNonPersistentLokiSSAR(r) {
 		atomic.AddInt64(&f.mutationCount, 1)
 	}
 
@@ -632,6 +642,9 @@ func (f *FakeK8sServer) handleK8sRoot(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := r.URL.Path
+	if f.helmScenarios.Load() && f.handleHelmWrite(w, r) {
+		return
+	}
 	if f.handleNetworkRelationFixture(w, r) {
 		return
 	}
@@ -642,6 +655,24 @@ func (f *FakeK8sServer) handleK8sRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.handleTelemetryFixture(w, r) {
+		return
+	}
+	if f.handlePrometheusFixture(w, r) {
+		return
+	}
+	if f.handleLokiFixture(w, r) {
+		return
+	}
+	if f.handleAccessFixture(w, r) {
+		return
+	}
+	if f.handleStorageClassFixture(w, r) {
+		return
+	}
+	if f.handleOperationsFixture(w, r) {
+		return
+	}
+	if f.handleReliabilityFixture(w, r) {
 		return
 	}
 	if f.handleActionFixture(w, r) {
@@ -1282,8 +1313,13 @@ func (f *FakeK8sServer) serveNamespacedList(w http.ResponseWriter, r *http.Reque
 
 	case "secrets":
 		var all []corev1.Secret
+		selector, err := labels.Parse(r.URL.Query().Get("labelSelector"))
+		if err != nil {
+			apiFixtureStatus(w, 400)
+			return
+		}
 		for _, s := range f.secrets {
-			if ns == "" || s.Namespace == ns {
+			if (ns == "" || s.Namespace == ns) && selector.Matches(labels.Set(s.Labels)) {
 				all = append(all, s)
 			}
 		}

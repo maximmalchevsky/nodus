@@ -68,19 +68,28 @@ func TestGenericMetadataAndExplicitYAML(t *testing.T) {
 			t.Error("mutation request")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(widgetObject())
+		obj := widgetObject()
+		obj["spec"].(map[string]any)["sequence"] = int64(9007199254740993)
+		obj["status"] = map[string]any{"phase": "Ready", "sensitive": "hidden-body", "conditions": []any{map[string]any{"type": "Available", "status": "True", "extra": "hidden-body"}}}
+		json.NewEncoder(w).Encode(obj)
 	})
 	got, err := c.GetGeneric(context.Background(), widgetTarget, "apps", "one")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(got)
+	if !strings.Contains(string(b), "Available") || got.Item.Status["phase"] != "Ready" {
+		t.Fatal("missing projected status")
+	}
 	if strings.Contains(string(b), "hidden-body") || strings.Contains(string(b), "spec") || strings.Contains(string(b), "annotations") {
 		t.Fatal("raw data leaked in metadata response")
 	}
 	y, err := c.GetGenericYAML(context.Background(), widgetTarget, "apps", "one")
 	if err != nil || !strings.Contains(string(y), "hidden-body") {
 		t.Fatalf("explicit YAML unavailable: %v", err)
+	}
+	if !strings.Contains(string(y), "9007199254740993") {
+		t.Fatalf("lost int64 precision: %s", y)
 	}
 	if strings.Contains(string(y), "managedFields") {
 		t.Fatal("managedFields retained")

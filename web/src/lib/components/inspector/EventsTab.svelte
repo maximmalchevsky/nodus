@@ -2,6 +2,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { api, ApiClientError } from '../../api/client';
 	import type { RawResource, ResourceKind } from '../../api/types';
+	import { prepareRelatedEvents } from '../../resources/relatedEvents';
 	import { formatAge } from '../../resources/schemaRegistry';
 	import { eventContainer, currentLogAvailability, previousLogAvailability } from '../../resources/podDiagnostics';
 	import { localeStore, tr } from '../../i18n';
@@ -35,17 +36,20 @@
 	let requestGeneration = 0;
 	let lastIdentity = '';
 
-	function eventTimestamp(ev: RawResource): string | undefined {
-		return (ev as any).lastTimestamp || (ev as any).eventTime || ev.metadata.creationTimestamp;
-	}
+	let query = $state('');
+	let eventType = $state('');
+	let grouped = $state(true);
+	let prepared = $derived(prepareRelatedEvents(events));
+	let rows = $derived(grouped ? prepared.groups : prepared.rows);
+	let matching = $derived.by(() => {
+		const term = query.trim().toLowerCase();
+		return term ? rows.filter((row) => row.search.includes(term)) : rows;
+	});
+	let visibleRows = $derived(eventType ? matching.filter((row) => row.type === eventType) : matching);
 
-	function eventSource(ev: RawResource): string {
-		return (ev as any).source?.component || (ev as any).reportingComponent || '—';
-	}
-
-	function eventRepeatCount(ev: RawResource): number | null {
-		const raw = (ev as any).count ?? (ev as any).series?.count;
-		return typeof raw === 'number' && Number.isFinite(raw) && raw > 1 ? raw : null;
+	function resetFilters() {
+		query = '';
+		eventType = '';
 	}
 
 	async function loadRelatedEvents() {
@@ -85,13 +89,6 @@
 					(inv.namespace || '') === (targetNs || '');
 			});
 
-			// Sort by last seen descending
-			related.sort((a, b) => {
-				const tA = new Date(eventTimestamp(a) || 0).getTime();
-				const tB = new Date(eventTimestamp(b) || 0).getTime();
-				return tB - tA;
-			});
-
 			events = related;
 		} catch (err: any) {
 			if (generation !== requestGeneration || err?.name === 'AbortError') return;
@@ -109,6 +106,9 @@
 		const identity = `${clusterId}:${resource.apiVersion}:${resource.kind}:${resource.metadata.namespace || ''}:${resource.metadata.name}:${resource.metadata.uid || ''}`;
 		if (identity !== lastIdentity) {
 			lastIdentity = identity;
+			events = [];
+			resetFilters();
+			grouped = true;
 			untrack(() => loadRelatedEvents());
 		}
 	});
@@ -169,108 +169,182 @@
 				)}
 			</div>
 		</div>
-	{:else if isPodView}
-		<ul class="pod-events-list" aria-label={tr(loc, 'События Pod', 'Pod events')}>
-			{#each events as ev (ev.metadata.uid || ev.metadata.name)}
-				{@const evType = (ev as any).type || 'Normal'}
-				{@const isWarn = evType === 'Warning'}
-				{@const repeatCount = eventRepeatCount(ev)}
-				{@const container = eventContainer(resource, ev)}
-				<li class="pod-event-row" class:pod-event-warning={isWarn}>
-					<div class="pod-event-meta">
-						<div class="pod-event-head">
-							<span class="pod-event-type" class:status-warn={isWarn} class:status-muted={!isWarn}>{evType}</span>
-							<span class="pod-event-sep" aria-hidden="true">·</span>
-							<span class="pod-event-reason" class:pod-event-reason-warn={isWarn}>{(ev as any).reason || '—'}</span>
-						</div>
-						<div class="pod-event-sub">
-							<span class="pod-event-age tabular-num">{formatAge(eventTimestamp(ev))}</span>
-							<span class="pod-event-sep" aria-hidden="true">·</span>
-							<span class="pod-event-source">{eventSource(ev)}</span>
-							{#if repeatCount !== null}
+	{:else}
+		<div class="events-toolbar">
+			<div class="status-filter-bar" role="group" aria-label={tr(loc, 'Тип события', 'Event type')}>
+				{#each ['', 'Warning', 'Normal'] as type}
+					<button type="button" class="status-filter-btn" aria-pressed={eventType === type}
+						onclick={() => (eventType = type)}>
+						{type || tr(loc, 'Все', 'All')}
+						<span class="status-filter-count tabular-num">
+							{type ? matching.filter((row) => row.type === type).length : matching.length}
+						</span>
+					</button>
+				{/each}
+			</div>
+			<input type="search" class="events-search" bind:value={query}
+				aria-label={tr(loc, 'Поиск по событиям', 'Search events')}
+				placeholder={tr(loc, 'Причина, источник, сообщение', 'Reason, source, message')} />
+			{#if prepared.groups.length < events.length}
+				<label class="events-group">
+					<input type="checkbox" bind:checked={grouped} />
+					{tr(loc, 'Объединять повторы', 'Group repeats')}
+				</label>
+			{/if}
+		</div>
+		{#if visibleRows.length === 0}
+			<div class="events-no-results">
+				<span role="status">{tr(loc, 'Нет совпадений', 'No matching events')}</span>
+				<button type="button" class="hdr-btn" onclick={resetFilters}>{tr(loc, 'Сбросить фильтры', 'Clear filters')}</button>
+			</div>
+		{:else if isPodView}
+			<ul class="pod-events-list" aria-label={tr(loc, 'События Pod', 'Pod events')}>
+				{#each visibleRows as row (row.event.metadata.uid || row.event.metadata.name)}
+					{@const ev = row.event}
+					{@const evType = row.type}
+					{@const isWarn = evType === 'Warning'}
+					{@const container = eventContainer(resource, ev)}
+					<li class="pod-event-row" class:pod-event-warning={isWarn}>
+						<div class="pod-event-meta">
+							<div class="pod-event-head">
+								<span class="pod-event-type" class:status-warn={isWarn} class:status-muted={!isWarn}>{evType}</span>
 								<span class="pod-event-sep" aria-hidden="true">·</span>
-								<span class="pod-event-count tabular-num" title={tr(loc, `Повторов: ${repeatCount}`, `Count: ${repeatCount}`)}>×{repeatCount}</span>
-							{/if}
+								<span class="pod-event-reason" class:pod-event-reason-warn={isWarn}>{row.reason}</span>
+							</div>
+							<div class="pod-event-sub">
+								<span class="pod-event-age tabular-num" title={row.timestamp}>{formatAge(row.timestamp)}</span>
+								<span class="pod-event-sep" aria-hidden="true">·</span>
+								<span class="pod-event-source" title={row.instance}>{row.source}</span>
+								{#if row.count > 1}
+									<span class="pod-event-sep" aria-hidden="true">·</span>
+									<span class="pod-event-count tabular-num" title={tr(loc, `Повторов: ${row.count}`, `Count: ${row.count}`)}>×{row.count}</span>
+								{/if}
+							</div>
 						</div>
-					</div>
-					<div class="pod-event-body">
-						<p class="pod-event-message">{(ev as any).message || '—'}</p>
-						{#if container && onOpenLogs}
-							{@const availability = currentLogAvailability(resource, container, loc)}
-							{@const prevAvailability = previousLogAvailability(resource, container, loc)}
-							<div class="pod-event-actions">
-								<button
-									type="button"
-									class="hdr-btn"
-									disabled={!availability.available}
-									title={availability.reason || tr(loc, `Текущие логи ${container}`, `Current logs ${container}`)}
-									onclick={() => onOpenLogs?.(container)}
-								>{tr(loc, 'Логи', 'Logs')}: {container}</button>
-								{#if prevAvailability.available}
+						<div class="pod-event-body">
+							<p class="pod-event-message">{row.message}</p>
+							{#if container && onOpenLogs}
+								{@const availability = currentLogAvailability(resource, container, loc)}
+								{@const prevAvailability = previousLogAvailability(resource, container, loc)}
+								<div class="pod-event-actions">
 									<button
 										type="button"
 										class="hdr-btn"
-										title={tr(loc, `Предыдущие логи ${container}: ${prevAvailability.reason}`, `Previous logs ${container}: ${prevAvailability.reason}`)}
-										onclick={() => onOpenLogs?.(container, 'previous')}
-									>{tr(loc, 'Предыдущие логи', 'Previous logs')}: {container}</button>
-								{/if}
-							</div>
-						{/if}
-					</div>
-				</li>
-			{/each}
-		</ul>
-	{:else}
-		<div class="detail-section">
-			<table class="res-table">
-				<thead>
-					<tr>
-						<th style="width: 80px;">{tr(loc, 'Тип', 'Type')}</th>
-						<th style="width: 140px;">{tr(loc, 'Причина', 'Reason')}</th>
-						<th style="width: 90px;">{tr(loc, 'Возраст', 'Age')}</th>
-						<th style="width: 130px;">{tr(loc, 'Источник', 'Source')}</th>
-						<th>{tr(loc, 'Сообщение', 'Message')}</th>
-					</tr>
-				</thead>
-				<tbody>
-					{#each events as ev (ev.metadata.uid || ev.metadata.name)}
-						{@const isWarn = (ev as any).type === 'Warning'}
-						{@const container = eventContainer(resource, ev)}
-						<tr class="res-row">
-							<td class={isWarn ? 'status-warn' : 'status-muted'} style="font-weight: 500;">
-								{(ev as any).type || 'Normal'}
-							</td>
-							<td style="font-weight: 500; color: var(--text-bright);">
-								{(ev as any).reason || '—'}
-							</td>
-							<td class="tabular-num">
-								{formatAge(eventTimestamp(ev))}
-							</td>
-							<td style="color: var(--text-dim); font-size: 11.5px;">
-								{eventSource(ev)}
-							</td>
-							<td style="white-space: normal; line-height: 1.4; color: var(--text-bright);">
-								{(ev as any).message || '—'}
-								{#if container && onOpenLogs}
-									{@const availability = currentLogAvailability(resource, container, loc)}
-									{@const prevAvailability = previousLogAvailability(resource, container, loc)}
-									<div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
-										<button type="button" class="hdr-btn" disabled={!availability.available} title={availability.reason || tr(loc, `Текущие логи ${container}`, `Current logs ${container}`)} onclick={() => onOpenLogs?.(container)}>{tr(loc, 'Логи', 'Logs')}: {container}</button>
-										{#if prevAvailability.available}
-											<button type="button" class="hdr-btn" title={tr(loc, `Предыдущие логи ${container}: ${prevAvailability.reason}`, `Previous logs ${container}: ${prevAvailability.reason}`)} onclick={() => onOpenLogs?.(container, 'previous')}>{tr(loc, 'Предыдущие логи', 'Previous logs')}: {container}</button>
-										{/if}
-									</div>
-								{/if}
-							</td>
+										disabled={!availability.available}
+										title={availability.reason || tr(loc, `Текущие логи ${container}`, `Current logs ${container}`)}
+										onclick={() => onOpenLogs?.(container)}
+									>{tr(loc, 'Логи', 'Logs')}: {container}</button>
+									{#if prevAvailability.available}
+										<button
+											type="button"
+											class="hdr-btn"
+											title={tr(loc, `Предыдущие логи ${container}: ${prevAvailability.reason}`, `Previous logs ${container}: ${prevAvailability.reason}`)}
+											onclick={() => onOpenLogs?.(container, 'previous')}
+										>{tr(loc, 'Предыдущие логи', 'Previous logs')}: {container}</button>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					</li>
+				{/each}
+			</ul>
+		{:else}
+			<div class="detail-section events-table">
+				<table class="res-table">
+					<thead>
+						<tr>
+							<th style="width: 80px;">{tr(loc, 'Тип', 'Type')}</th>
+							<th style="width: 140px;">{tr(loc, 'Причина', 'Reason')}</th>
+							<th>{tr(loc, 'Число', 'Count')}</th>
+							<th style="width: 90px;">{tr(loc, 'Возраст', 'Age')}</th>
+							<th style="width: 130px;">{tr(loc, 'Источник', 'Source')}</th>
+							<th>{tr(loc, 'Сообщение', 'Message')}</th>
 						</tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
+					</thead>
+					<tbody>
+						{#each visibleRows as row (row.event.metadata.uid || row.event.metadata.name)}
+							{@const ev = row.event}
+							{@const isWarn = row.type === 'Warning'}
+							{@const container = eventContainer(resource, ev)}
+							<tr class="res-row">
+								<td class={isWarn ? 'status-warn' : 'status-muted'} style="font-weight: 500;">
+									{row.type}
+								</td>
+								<td style="font-weight: 500; color: var(--text-bright);">
+									{row.reason}
+								</td>
+								<td class="tabular-num">{row.count}</td>
+								<td class="tabular-num" title={row.timestamp}>
+									{formatAge(row.timestamp)}
+								</td>
+								<td title={row.instance} style="color: var(--text-dim); font-size: 11.5px;">
+									{row.source}
+								</td>
+								<td style="white-space: normal; line-height: 1.4; color: var(--text-bright);">
+									{row.message}
+									{#if container && onOpenLogs}
+										{@const availability = currentLogAvailability(resource, container, loc)}
+										{@const prevAvailability = previousLogAvailability(resource, container, loc)}
+										<div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
+											<button type="button" class="hdr-btn" disabled={!availability.available} title={availability.reason || tr(loc, `Текущие логи ${container}`, `Current logs ${container}`)} onclick={() => onOpenLogs?.(container)}>{tr(loc, 'Логи', 'Logs')}: {container}</button>
+											{#if prevAvailability.available}
+												<button type="button" class="hdr-btn" title={tr(loc, `Предыдущие логи ${container}: ${prevAvailability.reason}`, `Previous logs ${container}: ${prevAvailability.reason}`)} onclick={() => onOpenLogs?.(container, 'previous')}>{tr(loc, 'Предыдущие логи', 'Previous logs')}: {container}</button>
+											{/if}
+										</div>
+									{/if}
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
 	{/if}
 </div>
 
 <style>
+	.events-toolbar,
+	.events-no-results {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+		padding-block: 8px;
+		color: var(--text-muted);
+		font-size: 12px;
+	}
+
+	.events-toolbar {
+		border-bottom: 1px solid var(--border-subtle);
+	}
+
+	.events-search {
+		flex: 1 1 200px;
+		min-width: 0;
+		max-width: 340px;
+		height: 28px;
+		padding: 0 8px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		color: var(--text);
+		background: var(--bg-card);
+	}
+
+	.events-group {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		cursor: pointer;
+	}
+
+	.events-toolbar :is(input, button):focus-visible {
+		outline: 2px solid var(--focus-color);
+		outline-offset: 1px;
+	}
+
+	.events-table { overflow-x: auto; }
+	.events-table table { min-width: 680px; }
+
 	.events-console {
 		padding: 16px 16px 24px;
 		gap: 0;

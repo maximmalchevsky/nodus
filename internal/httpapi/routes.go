@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	fiberWebsocket "github.com/gofiber/contrib/v3/websocket"
@@ -36,16 +38,31 @@ type ServerConfig struct {
 	Mounts                []ConfiguredMount
 	IsSecureCookie        bool
 	EnableResourceActions bool
+	HelmBinary            string
+	PrometheusService     string
+	LokiService           string
+	EnableExec            bool
 	PortForward           *portforward.Manager
 }
 
+type terminalHandle struct {
+	cancel  context.CancelFunc
+	revoked atomic.Bool
+}
+
 type Server struct {
-	app            *fiber.App
-	cfg            ServerConfig
-	fsRoot         fs.FS
-	wsSessionsMu   sync.Mutex
-	wsSessions     map[*streams.WSSession]struct{}
-	actionPreviews *actionPreviewStore
+	app             *fiber.App
+	cfg             ServerConfig
+	fsRoot          fs.FS
+	wsSessionsMu    sync.Mutex
+	wsSessions      map[*streams.WSSession]struct{}
+	terminalsMu     sync.Mutex
+	activeTerminals map[string]map[*terminalHandle]struct{}
+	actionPreviews  *actionPreviewStore
+	terminalSlots   chan struct{}
+	helmMu          sync.Mutex
+	prometheus      *kube.PrometheusService
+	loki            *kube.LokiService
 }
 
 func NewServer(cfg ServerConfig) (*Server, error) {
@@ -68,8 +85,25 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		wsSessions: make(map[*streams.WSSession]struct{}),
 	}
 
+	if cfg.EnableExec {
+		s.terminalSlots = make(chan struct{}, 4)
+	}
 	if cfg.EnableResourceActions {
 		s.actionPreviews = newActionPreviewStore()
+	}
+	if cfg.PrometheusService != "" {
+		prom, err := kube.ParsePrometheusService(cfg.PrometheusService)
+		if err != nil {
+			return nil, fmt.Errorf("invalid prometheus service: %w", err)
+		}
+		s.prometheus = &prom
+	}
+	if cfg.LokiService != "" {
+		loki, err := kube.ParseLokiService(cfg.LokiService)
+		if err != nil {
+			return nil, fmt.Errorf("invalid loki service: %w", err)
+		}
+		s.loki = &loki
 	}
 	s.setupRoutes()
 	return s, nil
@@ -120,7 +154,23 @@ func (s *Server) setupRoutes() {
 	api.Post("/clusters/:id/port-forward/sessions", s.handleStartPortForward)
 	api.Delete("/clusters/:id/port-forward/sessions/:sessionId", s.handleStopPortForward)
 	api.Post("/clusters/:id/resource-actions/preview", s.handleResourceActionPreview)
-	api.Post("/clusters/:id/resource-actions/commit", s.handleResourceActionCommit)
+	api.Post("/clusters/:id/resource-actions/commit", s.auditActionCommitMiddleware(auditFamilyCore), s.handleResourceActionCommit)
+	api.Post("/clusters/:id/resource-actions/workload/preview", s.workloadOpAction(false))
+	api.Post("/clusters/:id/resource-actions/workload/commit", s.auditActionCommitMiddleware(auditFamilyWorkload), s.workloadOpAction(true))
+
+	api.Get("/clusters/:id/gitops", s.handleGitOps)
+	api.Post("/clusters/:id/resource-actions/gitops/preview", s.gitOpsAction(false))
+	api.Post("/clusters/:id/resource-actions/gitops/commit", s.auditActionCommitMiddleware(auditFamilyGitOps), s.gitOpsAction(true))
+
+	api.Get("/clusters/:id/helm", s.handleHelmList)
+	api.Get("/clusters/:id/helm/:namespace/:name", s.handleHelmList)
+	api.Post("/clusters/:id/helm/reveal", s.handleHelmReveal)
+	api.Post("/clusters/:id/resource-actions/helm/preview", s.helmAction(false))
+	api.Post("/clusters/:id/resource-actions/helm/commit", s.auditActionCommitMiddleware(auditFamilyHelm), s.helmAction(true))
+
+	api.Get("/clusters/:id/custom-definitions/:name", s.handleDefinition)
+	api.Post("/clusters/:id/resource-actions/custom/:group/:version/:resource/preview", s.customAction(false))
+	api.Post("/clusters/:id/resource-actions/custom/:group/:version/:resource/commit", s.auditActionCommitMiddleware(auditFamilyCustom), s.customAction(true))
 
 	// Settings
 	api.Get("/settings", s.handleGetSettings)
@@ -145,10 +195,33 @@ func (s *Server) setupRoutes() {
 
 	// Telemetry has its own fixed, read-only endpoints.
 	api.Get("/clusters/:id/telemetry/nodes", s.handleNodeMetricsList)
+	api.Get("/clusters/:id/telemetry/nodes/:name/history", s.handleNodeHistory)
 	api.Get("/clusters/:id/telemetry/nodes/:name", s.handleNodeMetrics)
 	api.Get("/clusters/:id/telemetry/pods", s.handlePodMetricsList)
+	api.Get("/clusters/:id/telemetry/pods/:namespace/:name/history", s.handlePodHistory)
 	api.Get("/clusters/:id/telemetry/pods/:namespace/:name", s.handlePodMetrics)
 	api.Get("/clusters/:id/telemetry/pods/:namespace/:name/previous-logs", s.handlePreviousLogs)
+	api.Get("/clusters/:id/capacity", s.handleCapacity)
+	api.Get("/clusters/:id/access", s.handleAccess)
+	api.Get("/clusters/:id/rbac-explorer", s.handleRBACExplorer)
+	api.Get("/clusters/:id/health-summary", s.handleHealthSummary)
+	api.Get("/clusters/:id/fleet", s.handleFleet)
+	api.Get("/clusters/:id/fleet/deployments/:namespace/:name", s.handleFleetDeployment)
+	api.Get("/clusters/:id/incidents", s.handleIncidents)
+	api.Get("/clusters/:id/storage", s.handleStorage)
+	api.Get("/clusters/:id/budget", s.handleBudget)
+	api.Get("/clusters/:id/usage", s.handleUsage)
+	api.Get("/clusters/:id/schedules", s.handleSchedules)
+	api.Get("/clusters/:id/hpa", s.handleHPA)
+	api.Get("/clusters/:id/resilience", s.handleResilience)
+	api.Get("/clusters/:id/maintenance", s.handleMaintenance)
+	api.Get("/clusters/:id/policy-trace", s.handlePolicyTrace)
+	api.Get("/clusters/:id/protection", s.handleGetClusterProtection)
+	api.Put("/clusters/:id/protection", s.handlePutClusterProtection)
+	api.Get("/clusters/:id/audit", s.handleGetClusterAudit)
+	api.Post("/clusters/:id/yaml-check", s.handleYAMLCheck)
+	api.Post("/clusters/:id/draft-check", s.handleDraftCheck)
+	api.Post("/clusters/:id/logs/search", s.handleLogSearch)
 
 	api.Get("/clusters/:id/certificates", s.handleCertificateCalendar)
 	api.Get("/clusters/:id/service-endpoints/:namespace/:name", s.handleServiceEndpoints)
@@ -172,7 +245,7 @@ func (s *Server) setupRoutes() {
 		// Validate Origin: browser WebSocket connections MUST provide an allowed Origin
 		origin := c.Get("Origin")
 		if origin == "" || !s.cfg.SecurityGuard.IsOriginAllowed(origin) {
-			return security.SendAPIError(c, security.NewAPIError(http.StatusForbidden, security.ErrCodeForbidden, "Origin is required and must be allowed"))
+			return security.SendAPIError(c, security.NewAPIErrorWithSource(http.StatusForbidden, security.ErrCodeForbidden, "Origin is required and must be allowed", security.ErrorSourceNodus))
 		}
 		return c.Next()
 	})
@@ -187,6 +260,13 @@ func (s *Server) setupRoutes() {
 		Origins:          s.cfg.SecurityGuard.AllowedOrigins(),
 		AllowEmptyOrigin: false,
 	}))
+
+	if s.cfg.EnableExec {
+		api.Get("/ws/terminal", s.terminalOrigin, fiberWebsocket.New(s.handleTerminal, fiberWebsocket.Config{
+			Origins:          s.cfg.SecurityGuard.AllowedOrigins(),
+			AllowEmptyOrigin: false,
+		}))
+	}
 
 	// Catch-all API 404 - strictly JSON
 	api.All("/*", func(c fiber.Ctx) error {
@@ -212,7 +292,7 @@ func (s *Server) handleReady(c fiber.Ctx) error {
 func (s *Server) handleSession(c fiber.Ctx) error {
 	origin := c.Get("Origin")
 	if origin != "" && !s.cfg.SecurityGuard.IsOriginAllowed(origin) {
-		return security.SendAPIError(c, security.NewAPIError(http.StatusForbidden, security.ErrCodeForbidden, "Origin is not allowed"))
+		return security.SendAPIError(c, security.NewAPIErrorWithSource(http.StatusForbidden, security.ErrCodeForbidden, "Origin is not allowed", security.ErrorSourceNodus))
 	}
 
 	sessionCookie := c.Cookies(security.SessionCookieName)
@@ -282,6 +362,8 @@ func (s *Server) handlePutSettings(c fiber.Ctx) error {
 	})
 }
 
+const maxClusterStatusChecks = 4
+
 func (s *Server) handleListClusters(c fiber.Ctx) error {
 	ctx := c.Context()
 	// Get DB clusters
@@ -290,21 +372,52 @@ func (s *Server) handleListClusters(c fiber.Ctx) error {
 		return security.SendAPIError(c, security.NewAPIError(http.StatusInternalServerError, security.ErrCodeInternal, "Failed to query clusters"))
 	}
 
-	items := make([]clusters.ClusterSummary, 0, len(dbClusters))
-	for _, cl := range dbClusters {
-		status := "unknown"
-		if inst, ok := s.cfg.Registry.Get(cl.ID); ok {
-			status = inst.GetStatus(ctx)
-		}
-		items = append(items, clusters.ClusterSummary{
+	type statusJob struct {
+		index int
+		inst  *clusters.ClusterInstance
+	}
+
+	items := make([]clusters.ClusterSummary, len(dbClusters))
+	jobs := make([]statusJob, 0, len(dbClusters))
+	for i, cl := range dbClusters {
+		items[i] = clusters.ClusterSummary{
 			ID:          cl.ID,
 			DisplayName: cl.DisplayName,
 			Context:     cl.ContextName,
 			Server:      cl.ServerUrl,
 			Source:      cl.Source,
 			InsecureTLS: cl.InsecureTls != 0,
-			Status:      status,
-		})
+			Status:      "unknown",
+		}
+		if inst, ok := s.cfg.Registry.Get(cl.ID); ok {
+			jobs = append(jobs, statusJob{index: i, inst: inst})
+		}
+	}
+
+	if len(jobs) == 1 {
+		items[jobs[0].index].Status, items[jobs[0].index].Version = jobs[0].inst.GetStatus(ctx)
+	} else if len(jobs) > 1 {
+		checkCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		workerCount := min(maxClusterStatusChecks, len(jobs))
+		jobCh := make(chan statusJob, len(jobs))
+		for _, job := range jobs {
+			jobCh <- job
+		}
+		close(jobCh)
+
+		var wg sync.WaitGroup
+		wg.Add(workerCount)
+		for range workerCount {
+			go func() {
+				defer wg.Done()
+				for job := range jobCh {
+					items[job.index].Status, items[job.index].Version = job.inst.GetStatus(checkCtx)
+				}
+			}()
+		}
+		wg.Wait()
 	}
 
 	return c.JSON(fiber.Map{
@@ -321,9 +434,9 @@ func (s *Server) handleGetCluster(c fiber.Ctx) error {
 		return security.SendAPIError(c, security.NewAPIError(http.StatusNotFound, security.ErrCodeNotFound, "Cluster not found"))
 	}
 
-	status := "unknown"
+	status, version := "unknown", ""
 	if inst, ok := s.cfg.Registry.Get(cl.ID); ok {
-		status = inst.GetStatus(ctx)
+		status, version = inst.GetStatus(ctx)
 	}
 
 	return c.JSON(fiber.Map{
@@ -335,6 +448,7 @@ func (s *Server) handleGetCluster(c fiber.Ctx) error {
 			Source:      cl.Source,
 			InsecureTLS: cl.InsecureTls != 0,
 			Status:      status,
+			Version:     version,
 		},
 	})
 }
@@ -493,9 +607,9 @@ func (s *Server) handleImportCommit(c fiber.Ctx) error {
 
 	// Register in cluster registry
 	inst, err := s.cfg.Registry.Register(clusterID, cl.DisplayName, cl.ContextName, cl.ServerUrl, cl.Source, commitRes.InsecureTLS, commitRes.KubeconfigData)
-	status := "unknown"
+	status, version := "unknown", ""
 	if err == nil && inst != nil {
-		status = inst.GetStatus(ctx)
+		status, version = inst.GetStatus(ctx)
 	}
 
 	summary := clusters.ClusterSummary{
@@ -506,6 +620,7 @@ func (s *Server) handleImportCommit(c fiber.Ctx) error {
 		Source:      cl.Source,
 		InsecureTLS: commitRes.InsecureTLS,
 		Status:      status,
+		Version:     version,
 	}
 
 	return c.Status(http.StatusCreated).JSON(fiber.Map{
@@ -627,7 +742,7 @@ func (s *Server) handleRevealSecretKey(c fiber.Ctx) error {
 	// Strict security contract for Reveal: Origin header is required and must be in allowlist
 	origin := c.Get("Origin")
 	if origin == "" || !s.cfg.SecurityGuard.IsOriginAllowed(origin) {
-		return security.SendAPIError(c, security.NewAPIError(http.StatusForbidden, security.ErrCodeForbidden, "Origin header is required and must be allowed"))
+		return security.SendAPIError(c, security.NewAPIErrorWithSource(http.StatusForbidden, security.ErrCodeForbidden, "Origin header is required and must be allowed", security.ErrorSourceNodus))
 	}
 
 	// Validate path parameters
@@ -759,6 +874,8 @@ func getContentType(filePath string) string {
 		return "text/css; charset=utf-8"
 	case ".json":
 		return "application/json"
+	case ".webmanifest":
+		return "application/manifest+json"
 	case ".png":
 		return "image/png"
 	case ".svg":

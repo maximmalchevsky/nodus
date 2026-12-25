@@ -19,7 +19,8 @@
 		setHistoryRouterActive
 	} from '$lib/stores/navHistory';
 	import { setActiveResourceTabId } from '$lib/stores/resourceTabs';
-	import { ensureSession } from '$lib/api/client';
+	import { capabilitiesLoaded, execEnabled, lokiEnabled, prometheusEnabled } from '$lib/stores/features';
+	import { ensureSession, request } from '$lib/api/client';
 	import '$lib/styles/nodus.css';
 
 	let { children }: LayoutProps = $props();
@@ -59,6 +60,19 @@
 			recordHistoryNavigation(page.url.href, 'push');
 		}
 		ensureSession().catch(() => {});
+		void request<{ exec?: boolean; prometheus?: boolean; loki?: boolean }>('/api/v1/capabilities')
+			.then(features => {
+				execEnabled.set(features.exec === true);
+				prometheusEnabled.set(features.prometheus === true);
+				lokiEnabled.set(features.loki === true);
+				capabilitiesLoaded.set(true);
+			})
+			.catch(() => {
+				execEnabled.set(false);
+				prometheusEnabled.set(false);
+				lokiEnabled.set(false);
+				capabilitiesLoaded.set(true);
+			});
 		loadClusters();
 		const compactWorkspace = window.matchMedia('(max-width: 960px)');
 		function onWorkspaceResize(event: MediaQueryListEvent) {
@@ -99,7 +113,6 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 	<title>{t($localeStore, 'appTitle')}</title>
-	<link rel="icon" href="/favicon.svg" />
 </svelte:head>
 
 <div class="sidebar-backdrop" class:open={mobileNavOpen} onclick={closeMobileNav} aria-hidden="true"></div>

@@ -17,38 +17,40 @@ type ClusterSummary struct {
 	Server      string `json:"server"`
 	Source      string `json:"source"`
 	InsecureTLS bool   `json:"insecureTLS"`
+	Version     string `json:"version,omitempty"`
 	Status      string `json:"status"` // unknown | connected | unreachable | tls-error | unauthorized
 }
 
 type ClusterInstance struct {
-	ID          string
-	Summary     ClusterSummary
-	Client      *kube.K8sClient
-	Generation  uint64
-	cancelCtx   context.Context
-	cancelFunc  context.CancelFunc
-	statusCache string
-	statusTime  time.Time
-	mu          sync.RWMutex
+	ID           string
+	Summary      ClusterSummary
+	Client       *kube.K8sClient
+	Generation   uint64
+	cancelCtx    context.Context
+	cancelFunc   context.CancelFunc
+	statusCache  string
+	versionCache string
+	statusTime   time.Time
+	mu           sync.RWMutex
 }
 
 func (ci *ClusterInstance) Context() context.Context {
 	return ci.cancelCtx
 }
 
-func (ci *ClusterInstance) GetStatus(ctx context.Context) string {
+func (ci *ClusterInstance) GetStatus(ctx context.Context) (string, string) {
 	ci.mu.Lock()
 	defer ci.mu.Unlock()
 
 	if ci.statusCache != "" && time.Since(ci.statusTime) < 5*time.Second {
-		return ci.statusCache
+		return ci.statusCache, ci.versionCache
 	}
 
-	status := ci.Client.CheckStatus(ctx)
+	status, version := ci.Client.CheckStatus(ctx)
+	ci.versionCache = version
 	ci.statusCache = status
 	ci.statusTime = time.Now()
-	ci.Summary.Status = status
-	return status
+	return status, version
 }
 
 type Registry struct {
@@ -135,6 +137,7 @@ func (r *Registry) ListSummaries(ctx context.Context) []ClusterSummary {
 		inst.mu.RLock()
 		if inst.statusCache != "" {
 			s.Status = inst.statusCache
+			s.Version = inst.versionCache
 		}
 		inst.mu.RUnlock()
 		summaries = append(summaries, s)

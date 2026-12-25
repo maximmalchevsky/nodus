@@ -34,13 +34,13 @@ func forwardConnection(inst *clusters.ClusterInstance) portforward.Connection {
 func (s *Server) portForwardRequest(c fiber.Ctx, fn func(context.Context, *clusters.ClusterInstance) error) error {
 	c.Set("Cache-Control", "no-store")
 	if s.cfg.PortForward == nil {
-		return security.NewAPIError(403, security.ErrCodeForbidden, "Port-forward is disabled")
+		return security.NewAPIErrorWithSource(403, security.ErrCodeForbidden, "Port-forward is disabled", security.ErrorSourceNodus)
 	}
 	if _, ok := s.cfg.Sessions.GetSession(c.Cookies(security.SessionCookieName)); !ok {
 		return security.NewAPIError(401, security.ErrCodeUnauthorized, "Browser session required")
 	}
 	if c.Method() != http.MethodGet && !s.cfg.SecurityGuard.IsOriginAllowed(c.Get("Origin")) {
-		return security.NewAPIError(403, security.ErrCodeForbidden, "Allowed Origin required")
+		return security.NewAPIErrorWithSource(403, security.ErrCodeForbidden, "Allowed Origin required", security.ErrorSourceNodus)
 	}
 	inst, ok := s.cfg.Registry.Get(c.Params("id"))
 	if !ok {
@@ -94,6 +94,9 @@ func (s *Server) handlePortForwardCandidates(c fiber.Ctx) error {
 }
 func (s *Server) handleStartPortForward(c fiber.Ctx) error {
 	return s.portForwardRequest(c, func(ctx context.Context, inst *clusters.ClusterInstance) error {
+		if err := s.checkClusterWritable(ctx, inst.ID); err != nil {
+			return err
+		}
 		media, _, err := mime.ParseMediaType(c.Get("Content-Type"))
 		if err != nil || media != "application/json" {
 			return security.NewAPIError(415, security.ErrCodeInvalidRequest, "Expected application/json")

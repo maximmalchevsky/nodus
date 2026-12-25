@@ -30,8 +30,9 @@ type actionTarget struct {
 
 type resourceActionIntent struct {
 	kube.WorkloadIntent
-	YAML        *string `json:"yaml,omitempty"`
-	ExpectedUID string  `json:"expectedUid,omitempty"`
+	YAML                    *string `json:"yaml,omitempty"`
+	ExpectedUID             string  `json:"expectedUid,omitempty"`
+	ExpectedResourceVersion string  `json:"expectedResourceVersion,omitempty"`
 }
 
 type resourceCommitRequest struct {
@@ -61,10 +62,10 @@ func decodeResourceAction(c fiber.Ctx, out any) error {
 func (s *Server) resourceActionRequest(c fiber.Ctx, fn func(context.Context, *clusters.ClusterInstance, string) error) error {
 	c.Set("Cache-Control", "no-store")
 	if !s.cfg.EnableResourceActions || s.actionPreviews == nil {
-		return security.SendAPIError(c, security.NewAPIError(http.StatusForbidden, security.ErrCodeForbidden, "Resource actions are disabled"))
+		return security.SendAPIError(c, security.NewAPIErrorWithSource(http.StatusForbidden, security.ErrCodeForbidden, "Resource actions are disabled", security.ErrorSourceNodus))
 	}
 	if !s.cfg.SecurityGuard.IsOriginAllowed(c.Get("Origin")) {
-		return security.SendAPIError(c, security.NewAPIError(http.StatusForbidden, security.ErrCodeForbidden, "Allowed Origin required"))
+		return security.SendAPIError(c, security.NewAPIErrorWithSource(http.StatusForbidden, security.ErrCodeForbidden, "Allowed Origin required", security.ErrorSourceNodus))
 	}
 	inst, ok := s.cfg.Registry.Get(c.Params("id"))
 	if !ok {
@@ -76,6 +77,9 @@ func (s *Server) resourceActionRequest(c fiber.Ctx, fn func(context.Context, *cl
 	defer stop()
 	if inst.Context().Err() != nil {
 		return security.SendAPIError(c, security.NewAPIError(http.StatusConflict, "PREVIEW_INVALID", "Connection has changed"))
+	}
+	if err := s.checkClusterWritable(ctx, inst.ID); err != nil {
+		return security.SendAPIError(c, err)
 	}
 	if err := fn(ctx, inst, strings.Clone(c.Cookies(security.SessionCookieName))); err != nil {
 		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
@@ -97,6 +101,9 @@ func prepareResourceAction(inst *clusters.ClusterInstance, session string, i res
 	kind := i.Kind()
 	if len(i.ExpectedUID) > 128 || (i.Action == "create" && i.ExpectedUID != "") {
 		return out, security.NewAPIError(http.StatusBadRequest, security.ErrCodeInvalidRequest, "Invalid expected resource UID")
+	}
+	if len(i.ExpectedResourceVersion) > 128 || (i.ExpectedResourceVersion != "" && i.Action != "edit") {
+		return out, security.NewAPIError(http.StatusBadRequest, security.ErrCodeInvalidRequest, "Invalid expected resource version")
 	}
 	var body json.RawMessage
 	if i.Action == "create" || i.Action == "edit" {
@@ -124,10 +131,11 @@ func prepareResourceAction(inst *clusters.ClusterInstance, session string, i res
 		}
 	}
 	encoded, err := json.Marshal(struct {
-		Target      kube.WorkloadIntent
-		Object      json.RawMessage
-		ExpectedUID string
-	}{i.WorkloadIntent, body, i.ExpectedUID})
+		Target                  kube.WorkloadIntent
+		Object                  json.RawMessage
+		ExpectedUID             string
+		ExpectedResourceVersion string
+	}{i.WorkloadIntent, body, i.ExpectedUID, i.ExpectedResourceVersion})
 	if err != nil {
 		return out, err
 	}
@@ -152,7 +160,7 @@ func (s *Server) handleResourceActionPreview(c fiber.Ctx) error {
 			preview.Effect = "Create one resource; validation does not guarantee successful creation"
 			preview.After, err = inst.Client.CreateResource(ctx, prepared.manifest, true)
 		case "edit":
-			preview, err = inst.Client.PreviewResourceEdit(ctx, prepared.manifest)
+			preview, err = inst.Client.PreviewResourceEditWithVersion(ctx, prepared.manifest, i.ExpectedUID, i.ExpectedResourceVersion)
 		case "delete":
 			preview, err = inst.Client.PreviewResourceDelete(ctx, prepared.manifest)
 		default:
@@ -202,6 +210,9 @@ func (s *Server) handleResourceActionCommit(c fiber.Ctx) error {
 		state, err := s.actionPreviews.consume(req.PreviewID, prepared.binding)
 		if err != nil {
 			return security.NewAPIError(http.StatusConflict, "PREVIEW_INVALID", "Request a fresh preview")
+		}
+		if err := s.checkClusterWritable(ctx, inst.ID); err != nil {
+			return err
 		}
 		version := kube.WorkloadVersion{UID: state.UID, ResourceVersion: state.ResourceVersion, RestartAnnotation: state.RestartAnnotation}
 		switch req.Intent.Action {

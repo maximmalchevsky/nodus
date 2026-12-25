@@ -1,11 +1,20 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { ArrowLeft, Trash2 } from '@lucide/svelte';
+	import { ArrowLeft, Lock, LockOpen, Trash2 } from '@lucide/svelte';
 	import { api } from '$lib/api/client';
+	import {
+		clusterEnvironmentLabel,
+		getClusterProtection,
+		protectionErrorMessage,
+		updateClusterProtection,
+		type ClusterEnvironment,
+		type ClusterProtection
+	} from '$lib/api/protection';
 	import type { ClusterSummary } from '$lib/api/types';
 	import { activeClusterId, deleteCluster } from '$lib/stores/clusters';
+	import { setClusterProtectionCache } from '$lib/stores/protection';
 	import { localeStore, tr } from '$lib/i18n';
 	import ErrorState from '$lib/components/common/ErrorState.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
@@ -22,6 +31,32 @@
 	);
 	let showDeleteModal = $state(false);
 	let isDeleting = $state(false);
+	let protection = $state<ClusterProtection>({ environment: '', protected: false });
+	let protectionLoaded = $state(false);
+	let protectionLoadedForId = $state('');
+	let protectionLoading = $state(false);
+	let protectionLoadError = $state('');
+	let draftEnv = $state<ClusterEnvironment>('');
+	let draftProtected = $state(false);
+	let protectionSaving = $state(false);
+	let protectionError = $state('');
+	let protectionSuccess = $state('');
+	let showUnlockModal = $state(false);
+	let clusterLoadGen = 0;
+	let protLoadGen = 0;
+	let protSaveGen = 0;
+	let protLoadCtrl: AbortController | null = null;
+	let loadedClusterId = '';
+	let unmounted = false;
+	let canEditProtection = $derived(
+		Boolean(
+			clusterId &&
+				protectionLoaded &&
+				protectionLoadedForId === clusterId &&
+				!protectionLoading &&
+				!protectionSaving
+		)
+	);
 
 	let statuses = $derived<Record<string, { label: string; className: string }>>({
 		connected: { label: tr(loc, 'Подключён', 'Connected'), className: 'status-running' },
@@ -31,23 +66,125 @@
 		unknown: { label: tr(loc, 'Не проверен', 'Unverified'), className: 'status-muted' }
 	});
 
-	async function loadClusterData() {
-		if (!clusterId) return;
-		loading = true;
-		errorState = { hasError: false };
+	async function loadProtectionForCluster(targetId: string) {
+		protLoadCtrl?.abort();
+		const gen = ++protLoadGen;
+		const ac = new AbortController();
+		protLoadCtrl = ac;
+		protectionLoading = true;
+		protectionLoadError = '';
+		protectionLoaded = false;
+		protectionLoadedForId = '';
 		try {
-			const res = await api.getCluster(clusterId);
-			cluster = res;
-			activeClusterId.set(clusterId);
-		} catch (err: any) {
-			errorState = { hasError: true, message: err?.message };
+			const prot = await getClusterProtection(targetId, ac.signal);
+			if (unmounted || ac.signal.aborted || gen !== protLoadGen || targetId !== clusterId) return;
+			protection = prot;
+			draftEnv = prot.environment;
+			draftProtected = prot.protected;
+			protectionLoaded = true;
+			protectionLoadedForId = targetId;
+			setClusterProtectionCache(targetId, prot);
+		} catch (protErr) {
+			if (unmounted || ac.signal.aborted || gen !== protLoadGen || targetId !== clusterId) return;
+			if (protErr instanceof DOMException && protErr.name === 'AbortError') return;
+			protectionLoadError = protectionErrorMessage(protErr, loc);
 		} finally {
-			loading = false;
+			if (protLoadCtrl === ac) {
+				protLoadCtrl = null;
+				protectionLoading = false;
+			}
 		}
 	}
 
-	onMount(() => {
-		loadClusterData();
+	async function loadClusterData(targetId: string) {
+		if (!targetId) return;
+		const gen = ++clusterLoadGen;
+		loading = true;
+		cluster = null;
+		errorState = { hasError: false };
+		protection = { environment: '', protected: false };
+		draftEnv = '';
+		draftProtected = false;
+		protectionLoaded = false;
+		protectionLoadedForId = '';
+		protectionLoadError = '';
+		protectionError = '';
+		protectionSuccess = '';
+		showUnlockModal = false;
+		try {
+			const res = await api.getCluster(targetId);
+			if (unmounted || gen !== clusterLoadGen || targetId !== clusterId) return;
+			cluster = res;
+			activeClusterId.set(targetId);
+			await loadProtectionForCluster(targetId);
+		} catch (err: any) {
+			if (unmounted || gen !== clusterLoadGen || targetId !== clusterId) return;
+			errorState = { hasError: true, message: err?.message };
+		} finally {
+			if (gen === clusterLoadGen) loading = false;
+		}
+	}
+
+	async function persistProtection(next: ClusterProtection) {
+		const targetId = clusterId;
+		if (!targetId || !canEditProtection) return;
+		const gen = ++protSaveGen;
+		// Invalidate any in-flight GET before saving so a slow read cannot revert local state.
+		protLoadGen += 1;
+		protLoadCtrl?.abort();
+		protLoadCtrl = null;
+		protectionLoading = false;
+		protectionSaving = true;
+		protectionError = '';
+		protectionSuccess = '';
+		try {
+			const updated = await updateClusterProtection(targetId, next);
+			setClusterProtectionCache(targetId, updated);
+			if (unmounted || gen !== protSaveGen || targetId !== clusterId) return;
+			protection = updated;
+			draftEnv = updated.environment;
+			draftProtected = updated.protected;
+			protectionLoaded = true;
+			protectionLoadedForId = targetId;
+			showUnlockModal = false;
+			protectionSuccess = tr(loc, 'Настройки защиты сохранены.', 'Protection settings saved.');
+		} catch (err) {
+			if (unmounted || gen !== protSaveGen || targetId !== clusterId) return;
+			protectionError = protectionErrorMessage(err, loc);
+		} finally {
+			if (gen === protSaveGen) protectionSaving = false;
+		}
+	}
+
+	function handleSaveProtection(event: SubmitEvent) {
+		event.preventDefault();
+		if (!canEditProtection) return;
+		if (protection.protected && !draftProtected) {
+			showUnlockModal = true;
+			return;
+		}
+		void persistProtection({ environment: draftEnv, protected: draftProtected });
+	}
+
+	$effect(() => {
+		const targetId = clusterId || '';
+		if (targetId === loadedClusterId) return;
+		loadedClusterId = targetId;
+		protLoadGen += 1;
+		protLoadCtrl?.abort();
+		protLoadCtrl = null;
+		protSaveGen += 1;
+		protectionSaving = false;
+		if (targetId) void loadClusterData(targetId);
+	});
+
+	onDestroy(() => {
+		unmounted = true;
+		clusterLoadGen += 1;
+		protLoadGen += 1;
+		protSaveGen += 1;
+		protLoadCtrl?.abort();
+		protLoadCtrl = null;
 	});
 
 	async function handleDelete() {
@@ -130,6 +267,76 @@
 				</div>
 			</dl>
 
+			<section class="conn-protection" aria-labelledby="conn-prot-title">
+				<div class="conn-prot-head">
+					<h2 id="conn-prot-title" class="conn-prot-title">
+						{#if protection.protected}
+							<Lock size={14} aria-hidden="true" />
+						{:else}
+							<LockOpen size={14} aria-hidden="true" />
+						{/if}
+						<span>{tr(loc, 'Среда и защита от изменений', 'Environment & protection')}</span>
+					</h2>
+					{#if protectionLoaded && protectionLoadedForId === clusterId && (protection.environment || protection.protected)}
+						<span class={protection.protected ? 'status-warn' : 'conn-env-text'}>
+							{protection.environment ? clusterEnvironmentLabel(protection.environment, loc) : ''}
+							{protection.environment && protection.protected ? ' · ' : ''}
+							{protection.protected ? tr(loc, 'ЗАЩИЩЁН', 'PROTECTED') : ''}
+						</span>
+					{/if}
+				</div>
+				{#if protectionLoading && !protectionLoaded}
+					<p class="conn-prot-msg" role="status">
+						{tr(loc, 'Загрузка настроек защиты…', 'Loading protection settings…')}
+					</p>
+				{:else if protectionLoadError}
+					<p class="status-warn conn-prot-msg" role="alert">
+						{protectionLoadError}
+					</p>
+					<div class="conn-prot-actions">
+						<button
+							type="button"
+							class="btn btn-sm"
+							onclick={() => clusterId && void loadProtectionForCluster(clusterId)}
+						>
+							{tr(loc, 'Повторить', 'Retry')}
+						</button>
+					</div>
+				{:else}
+					<form class="conn-prot-form" onsubmit={handleSaveProtection}>
+						<label class="conn-prot-field">
+							<span>{tr(loc, 'Среда', 'Environment')}</span>
+							<select
+								class="conn-prot-select"
+								bind:value={draftEnv}
+								disabled={!canEditProtection}
+								aria-label={tr(loc, 'Среда кластера', 'Cluster environment')}
+							>
+								<option value="">{tr(loc, 'Не указана', 'Unset')}</option>
+								<option value="development">Development</option>
+								<option value="staging">Staging</option>
+								<option value="production">Production</option>
+							</select>
+						</label>
+						<label class="conn-prot-check">
+							<input type="checkbox" bind:checked={draftProtected} disabled={!canEditProtection} />
+							<span>{tr(loc, 'Блокировать операции изменения, терминал и новые port-forward', 'Block mutations, terminal, and new port-forward sessions')}</span>
+						</label>
+						<div class="conn-prot-actions">
+							<button type="submit" class="btn btn-sm" disabled={!canEditProtection}>
+								{protectionSaving ? tr(loc, 'Сохранение…', 'Saving…') : tr(loc, 'Сохранить защиту', 'Save protection')}
+							</button>
+						</div>
+					</form>
+				{/if}
+				{#if protectionError}
+					<p class="status-warn conn-prot-msg" role="alert">{protectionError}</p>
+				{/if}
+				{#if protectionSuccess}
+					<p class="status-running conn-prot-msg" role="status">{protectionSuccess}</p>
+				{/if}
+			</section>
+
 			<p class="conn-note">
 				{tr(
 					loc,
@@ -146,6 +353,30 @@
 		{/if}
 	</div>
 </div>
+
+<Modal
+	open={showUnlockModal}
+	title={tr(loc, 'Снять защиту с кластера?', 'Unlock protected cluster?')}
+	onClose={() => { if (!protectionSaving) showUnlockModal = false; }}
+>
+	{#snippet children()}
+		<p style="font-size: 13px; line-height: 1.5;">
+			{tr(
+				loc,
+				`Кластер «${cluster?.displayName || clusterId}» сейчас защищён от изменений. После отключения защиты станут доступны операции записи, терминал и запуск port-forward.`,
+				`Cluster "${cluster?.displayName || clusterId}" is currently protected. Unlocking re-enables mutations, terminal access, and starting port-forward sessions.`
+			)}
+		</p>
+	{/snippet}
+	{#snippet footer()}
+		<button class="btn btn-ghost" onclick={() => (showUnlockModal = false)} disabled={protectionSaving}>
+			{tr(loc, 'Отмена', 'Cancel')}
+		</button>
+		<button class="btn btn-danger" onclick={() => void persistProtection({ environment: draftEnv, protected: false })} disabled={protectionSaving}>
+			{tr(loc, 'Снять защиту', 'Unlock cluster')}
+		</button>
+	{/snippet}
+</Modal>
 
 <Modal
 	open={showDeleteModal}
@@ -250,6 +481,25 @@
 		color: var(--text-muted);
 		line-height: 1.5;
 	}
+
+	.conn-protection {
+		margin-top: 18px;
+		padding: 12px 0;
+		border-top: 1px solid var(--border);
+		border-bottom: 1px solid var(--border);
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.conn-prot-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+	.conn-prot-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-bright); display: inline-flex; align-items: center; gap: 6px; }
+	.conn-env-text { font-size: 12px; color: var(--text-muted); font-weight: 500; }
+	.conn-prot-form { display: flex; flex-direction: column; gap: 8px; }
+	.conn-prot-field { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text); }
+	.conn-prot-select { height: 30px; padding: 0 8px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-bright); }
+	.conn-prot-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); cursor: pointer; }
+	.conn-prot-actions { display: flex; justify-content: flex-start; }
+	.conn-prot-msg { margin: 0; font-size: 12px; }
 
 	.conn-actions {
 		display: flex;

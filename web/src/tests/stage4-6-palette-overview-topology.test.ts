@@ -146,6 +146,7 @@ describe('Stages 4-6: Command Palette, Cluster Overview & Topology Map', () => {
 				apiVersion: 'v1',
 				kind: 'Pod',
 				metadata: { name: 'worker-crash', namespace: 'apps' },
+				spec: { containers: [{ name: 'w' }] },
 				status: {
 					phase: 'Pending',
 					containerStatuses: [{ name: 'w', ready: false, restartCount: 6, state: { waiting: { reason: 'CrashLoopBackOff' } } }]
@@ -220,6 +221,9 @@ describe('Stages 4-6: Command Palette, Cluster Overview & Topology Map', () => {
 		expect(overview.nodeSummary.ready).toBe(1);
 		expect(overview.nodeSummary.notReady).toBe(1);
 		expect(overview.podSummary.totalRestarts).toBe(7);
+		expect(overview.podSummary.problemPods[0]).toMatchObject({
+			name: 'worker-crash', readyLabel: '0/1', status: 'CrashLoopBackOff', restarts: 6
+		});
 		expect(overview.problemWorkloads[0].readyLabel).toBe('1/3');
 		expect(overview.warnings.items[0].involvedHref).toBe('/c/c1/resources/pods/apps/worker-crash');
 		expect(overview.sources.podMetrics.status).toBe('unavailable');
@@ -309,6 +313,32 @@ describe('Stages 4-6: Command Palette, Cluster Overview & Topology Map', () => {
 		expect(connected.nodeIds.has('service:apps:svc-1')).toBe(true);
 		expect(connected.nodeIds.has('pod:apps:pod-1')).toBe(true);
 		expect(connected.nodeIds.has('deployment:apps:dep-1')).toBe(true);
+	});
+
+	it('keeps standalone matches and overlapping connections without including unrelated pods', () => {
+		const graph = buildTopologyGraph({
+			clusterId: 'c1',
+			ingresses: [], deployments: [], replicasets: [],
+			services: [{
+				apiVersion: 'v1', kind: 'Service', metadata: { name: 'web', namespace: 'apps', uid: 'svc' },
+				spec: { selector: { app: 'web' } }
+			}],
+			pods: ['web', 'probe', 'unrelated'].map(name => ({
+				apiVersion: 'v1', kind: 'Pod', metadata: { name, uid: name, namespace: 'apps', labels: { app: name } },
+				status: { phase: 'Running', containerStatuses: [{ name: 'main', ready: false }] }
+			})),
+			endpointEvidence: { svc: { status: 'forbidden' } },
+			layerAvailability: {
+				ingresses: 'ok', services: 'ok', endpointslices: 'forbidden',
+				deployments: 'ok', replicasets: 'ok', pods: 'ok'
+			}
+		});
+		expect(graph.nodes.find(n => n.name === 'probe')?.statusText).toBe('Not ready');
+		const roots = ['service:apps:svc', 'pod:apps:probe', 'pod:apps:web'];
+		const result = getConnectedSubgraph(graph, roots);
+		expect(result.nodeIds).toEqual(new Set(roots));
+		expect(result.edgeIds.size).toBe(1);
+		expect(getConnectedSubgraph(graph, []).nodeIds.size).toBe(0);
 	});
 
 	it('Stage 4 extended: Command Palette traps Tab focus, closes via Escape from Close button, clears index on cluster switch, and reports truncated continue index', async () => {

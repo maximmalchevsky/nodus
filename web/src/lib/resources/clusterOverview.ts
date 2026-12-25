@@ -6,6 +6,8 @@ import {
 	itemStatusBucket,
 	calculatePodRestarts,
 	calculatePodStatus,
+	calculatePodReady,
+	podStatusLabel,
 	formatAge
 } from './schemaRegistry';
 import type { ResourceMetricsList } from '../api/telemetry';
@@ -47,6 +49,7 @@ export interface OverviewPodIssue {
 	namespace: string;
 	status: string;
 	statusClass: string;
+	readyLabel: string;
 	restarts: number;
 	href: string;
 }
@@ -273,7 +276,8 @@ export function buildClusterOverview(input: BuildOverviewInput): ClusterOverview
 		const issue: OverviewPodIssue = {
 			name: pod.metadata.name,
 			namespace: ns,
-			status: st.status,
+			status: podStatusLabel(st),
+			readyLabel: calculatePodReady(pod),
 			statusClass: st.statusClass,
 			restarts,
 			href: itemHref(clusterId, 'pods', ns, pod.metadata.name)

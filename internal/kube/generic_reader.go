@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,7 @@ type GenericObject struct {
 	APIVersion string         `json:"apiVersion"`
 	Kind       string         `json:"kind"`
 	Metadata   map[string]any `json:"metadata"`
+	Status     map[string]any `json:"status,omitempty"`
 }
 type GenericDetailResponse struct {
 	Target ResourceTarget `json:"target"`
@@ -65,6 +67,9 @@ func genericPath(t ResourceTarget, ns, name string) string {
 	return prefix
 }
 func (c *K8sClient) genericGET(ctx context.Context, t ResourceTarget, ns, name, accept string, query url.Values) ([]byte, int, error) {
+	return c.genericReadPath(ctx, genericPath(t, ns, name), accept, query)
+}
+func (c *K8sClient) genericReadPath(ctx context.Context, path, accept string, query url.Values) ([]byte, int, error) {
 	cfg := rest.CopyConfig(c.restConfig)
 	cfg.Timeout = 20 * time.Second
 	hc, err := rest.HTTPClientFor(cfg)
@@ -76,7 +81,7 @@ func (c *K8sClient) genericGET(ctx context.Context, t ResourceTarget, ns, name, 
 	if err != nil {
 		return nil, 0, err
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + genericPath(t, ns, name)
+	u.Path = strings.TrimRight(u.Path, "/") + path
 	u.RawPath = ""
 	u.RawQuery = query.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -177,7 +182,7 @@ func ProjectGenericObject(d DiscoveredResource, obj map[string]any, namespace, n
 			projected[key] = runtime.DeepCopyJSONValue(v)
 		}
 	}
-	return GenericObject{apiVersion(d.ResourceTarget), d.Kind, projected}, nil
+	return GenericObject{APIVersion: apiVersion(d.ResourceTarget), Kind: d.Kind, Metadata: projected}, nil
 }
 func (c *K8sClient) GetGeneric(ctx context.Context, t ResourceTarget, namespace, name string) (GenericDetailResponse, error) {
 	out := GenericDetailResponse{Target: t}
@@ -197,6 +202,9 @@ func (c *K8sClient) GetGeneric(ctx context.Context, t ResourceTarget, namespace,
 		return out, badPayload()
 	}
 	out.Item, err = ProjectGenericObject(d, obj, namespace, name, false)
+	if err == nil {
+		out.Item.Status = projectStatus(obj)
+	}
 	return out, err
 }
 func (c *K8sClient) GetGenericYAML(ctx context.Context, t ResourceTarget, namespace, name string) ([]byte, error) {
@@ -212,7 +220,10 @@ func (c *K8sClient) GetGenericYAML(ctx context.Context, t ResourceTarget, namesp
 		return nil, err
 	}
 	var obj map[string]any
-	if json.Unmarshal(body, &obj) != nil {
+	// Keep int64 spec fields exact when a user edits an unrelated field.
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if decoder.Decode(&obj) != nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, badPayload()
 	}
 	if _, err = ProjectGenericObject(d, obj, namespace, name, false); err != nil {

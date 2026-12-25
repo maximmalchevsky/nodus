@@ -62,12 +62,12 @@ export function advertisedTCP(kind: string, resource: RawResource): number[] {
 const reasons: Record<AppLocale, Record<string, string>> = {
  ru: {
   EXPIRED:'Срок сессии истёк', STOPPED:'Остановлено', START_TIMEOUT:'Истекло время запуска', CONNECTION_CLOSED:'Подключение закрыто',
-  TARGET_CHANGED:'Цель изменилась или недоступна', KUBERNETES_UNAUTHORIZED:'Kubernetes не подтвердил подключение', KUBERNETES_FORBIDDEN:'Kubernetes запретил проброс',
+  TARGET_CHANGED:'Цель изменилась или недоступна', KUBERNETES_UNAUTHORIZED:'Kubernetes не подтвердил подключение', KUBERNETES_FORBIDDEN:'Kubernetes запретил проброс', CLUSTER_PROTECTED:'Кластер защищён от изменений',
   UPGRADE_FAILED:'Kubernetes не открыл транспорт', TRANSPORT_CLOSED:'Транспорт закрылся', POOL_EXHAUSTED:'Свободных портов нет', PORT_FORWARD_POOL_EXHAUSTED:'Свободных портов нет'
  },
  en: {
   EXPIRED:'Session expired', STOPPED:'Stopped', START_TIMEOUT:'Start timeout reached', CONNECTION_CLOSED:'Connection closed',
-  TARGET_CHANGED:'Target changed or unavailable', KUBERNETES_UNAUTHORIZED:'Kubernetes did not authenticate the connection', KUBERNETES_FORBIDDEN:'Kubernetes denied port forwarding',
+  TARGET_CHANGED:'Target changed or unavailable', KUBERNETES_UNAUTHORIZED:'Kubernetes did not authenticate the connection', KUBERNETES_FORBIDDEN:'Kubernetes denied port forwarding', CLUSTER_PROTECTED:'Cluster is protected against changes',
   UPGRADE_FAILED:'Kubernetes failed to open transport', TRANSPORT_CLOSED:'Transport closed', POOL_EXHAUSTED:'No free ports left', PORT_FORWARD_POOL_EXHAUSTED:'No free ports left'
  }
 };

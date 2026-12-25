@@ -3,7 +3,7 @@ import type { ResourceKind } from '../api/types';
 import { activeClusterId } from './activeCluster';
 import { isValidResourceKind } from '../resources/schemaRegistry';
 
-export type InspectorTabName = 'overview' | 'events' | 'yaml' | 'rollout' | 'logs';
+export type InspectorTabName = 'overview' | 'events' | 'timeline' | 'yaml' | 'rollout' | 'logs';
 
 export interface ResourceTab {
 	id: string;
@@ -36,7 +36,7 @@ interface ClusterTabBucket {
 
 const STORAGE_PINNED_TABS = 'nodus_resource_tabs_v1';
 const MAX_PINNED_TABS_PER_CLUSTER = 12;
-const VALID_TABS = new Set<InspectorTabName>(['overview', 'events', 'yaml', 'rollout', 'logs']);
+const VALID_TABS = new Set<InspectorTabName>(['overview', 'events', 'timeline', 'yaml', 'rollout', 'logs']);
 
 function canUseStorage(): boolean {
 	return (
@@ -62,6 +62,7 @@ export function normalizeInspectorTab(
 	if (!tab || !VALID_TABS.has(tab as InspectorTabName)) return 'overview';
 	if (tab === 'logs' && resourceKind !== 'pods' && resourceKind !== 'deployments') return 'overview';
 	if (tab === 'rollout' && resourceKind !== 'deployments') return 'overview';
+	if (tab === 'timeline' && resourceKind !== 'pods' && resourceKind !== 'deployments' && resourceKind !== 'statefulsets') return 'overview';
 	return tab as InspectorTabName;
 }
 

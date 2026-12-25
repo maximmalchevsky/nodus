@@ -271,6 +271,10 @@ func TestFullClusterLifecycleAndResourceReading(t *testing.T) {
 		t.Fatalf("expected non-empty cluster id")
 	}
 
+	if comData.Cluster.Version != "v1.36.0" {
+		t.Fatalf("missing fixture version %q", comData.Cluster.Version)
+	}
+
 	// 4. List clusters
 	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/clusters", nil)
 	listResp, err := server.App().Test(listReq)
@@ -281,7 +285,7 @@ func TestFullClusterLifecycleAndResourceReading(t *testing.T) {
 		Items []clusters.ClusterSummary `json:"items"`
 	}
 	_ = json.NewDecoder(listResp.Body).Decode(&listData)
-	if len(listData.Items) != 1 || listData.Items[0].ID != clusterID {
+	if len(listData.Items) != 1 || listData.Items[0].ID != clusterID || listData.Items[0].Version != comData.Cluster.Version {
 		t.Fatalf("expected 1 cluster in list, got %+v", listData)
 	}
 
@@ -446,6 +450,44 @@ func TestRouting404AndSPA(t *testing.T) {
 	uiBody, _ := io.ReadAll(uiResp.Body)
 	if !strings.Contains(string(uiBody), "<html") {
 		t.Errorf("expected HTML SPA page, got: %s", string(uiBody))
+	}
+}
+
+func TestWebAppIcons(t *testing.T) {
+	server, _, cleanup := setupTestApp(t)
+	defer cleanup()
+
+	getAsset := func(url, wantType string) []byte {
+		t.Helper()
+		resp, err := server.App().Test(httptest.NewRequest(http.MethodGet, url, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if got := resp.Header.Get("Content-Type"); resp.StatusCode != http.StatusOK || got != wantType {
+			t.Fatalf("%s: got %d %q, want 200 %q", url, resp.StatusCode, got, wantType)
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || len(body) == 0 {
+			t.Fatalf("%s: empty or unreadable asset: %v", url, err)
+		}
+		return body
+	}
+
+	getAsset("/favicon.svg", "image/svg+xml")
+	getAsset("/favicon.ico", "image/x-icon")
+	getAsset("/apple-touch-icon.png", "image/png")
+	var manifest struct {
+		Icons []struct{ Src, Type string }
+	}
+	if err := json.Unmarshal(getAsset("/site.webmanifest", "application/manifest+json"), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Icons) == 0 {
+		t.Fatal("web manifest has no icons")
+	}
+	for _, icon := range manifest.Icons {
+		getAsset(icon.Src, icon.Type)
 	}
 }
 

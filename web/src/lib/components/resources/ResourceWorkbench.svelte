@@ -20,8 +20,20 @@
 		isCurrentResourceClusterScoped,
 		activeCluster
 	} from '../../stores/clusters';
+	import { activeClusterProtection } from '../../stores/protection';
+	import {
+		buildSavedViewHref,
+		bumpSavedViewApplySeq,
+		parseSavedViewFromSearch,
+		savedViewApplySeq,
+		type SavedResourceView
+	} from '../../stores/savedViews';
+	import SavedViewsBar from './SavedViewsBar.svelte';
 	import {
 		clampInspectorWidth,
+		INSPECTOR_MIN_WIDTH,
+		INSPECTOR_MAX_WIDTH,
+		LIST_AND_DIVIDER_WIDTH,
 		clusterNavStore,
 		favoriteIdForResource,
 		readInspectorWidth,
@@ -36,7 +48,8 @@
 		openPreviewResourceTab,
 		setActiveResourceTabId,
 		syncActiveResourceTabRoute,
-		togglePinResourceTab
+		togglePinResourceTab,
+		type InspectorTabName
 	} from '../../stores/resourceTabs';
 	import { getSessionTableView, saveSessionTableView } from '../../stores/navHistory';
 	import { localeStore, t, tr } from '../../i18n';
@@ -51,6 +64,8 @@
 	import ErrorState from '../common/ErrorState.svelte';
 	import RowContextMenu from '../common/RowContextMenu.svelte';
 	import ResourceActionDialog from './ResourceActionDialog.svelte';
+	import BulkWorkloadDialog from './BulkWorkloadDialog.svelte';
+	import WorkloadActionDialog, { type WorkloadActionAccepted } from './WorkloadActionDialog.svelte';
 	import {
 		getActionLabel,
 		actionsFor,
@@ -59,6 +74,10 @@
 		type ActionKind,
 		type ActionResource
 	} from '../../api/resourceActions';
+	import { extractWorkloadIdentity } from '../../api/workloadActions';
+	import { resourceReferencePath } from '../../resources/resourceLinks';
+	import { explainForbiddenError } from '../../resources/forbiddenHelp';
+	import { deleteYamlDraft } from '../../stores/yamlDrafts';
 
 	interface Props {
 		clusterId: string;
@@ -83,6 +102,16 @@
 	let renderedScopeKey = $state('');
 	let error = $state<string | null>(null);
 	let errorType = $state<'forbidden' | 'tls' | 'offline' | 'error'>('error');
+	let listForbidden = $state<{ err: ApiClientError; resource: string; namespace: string } | null>(null);
+	let listForbiddenInfo = $derived(
+		errorType === 'forbidden' && listForbidden
+			? explainForbiddenError(
+					listForbidden.err,
+					{ verb: 'list', resource: listForbidden.resource, namespace: listForbidden.namespace },
+					loc
+				)
+			: null
+	);
 	let resourceVersion = $state<string>('');
 
 	// Filter namespace from query param 'ns'
@@ -91,14 +120,34 @@
 		clusterId, resource, schema.scope === 'Cluster' ? '_cluster' : filterNamespace
 	]));
 	let scopePending = $derived(tableScope !== renderedScopeKey);
+	let savedViewUrl = $derived(parseSavedViewFromSearch(page.url.searchParams));
 	let savedTableView = $derived.by(() => {
+		const urlView = savedViewUrl;
 		const stateSaved = page.state?.resourceTable?.scope === tableScope ? page.state.resourceTable.view : undefined;
 		const memSaved = getSessionTableView(tableScope);
-		if (stateSaved && memSaved) {
-			return (memSaved.capturedSeq ?? 0) >= (stateSaved.capturedSeq ?? 0) ? memSaved : stateSaved;
-		}
-		return memSaved ?? stateSaved;
+		const base =
+			stateSaved && memSaved
+				? (memSaved.capturedSeq ?? 0) >= (stateSaved.capturedSeq ?? 0) ? memSaved : stateSaved
+				: memSaved ?? stateSaved;
+		if (!urlView) return base;
+		return {
+			searchQuery: urlView.searchQuery,
+			sortColumn: urlView.sortColumn,
+			sortDirection: urlView.sortDirection,
+			hiddenColumns: base?.hiddenColumns ?? {},
+			columnOrder: base?.columnOrder,
+			columnWidths: base?.columnWidths,
+			pinName: base?.pinName,
+			statusFilter: urlView.statusFilter,
+			scrollTop: 0,
+			scrollLeft: 0,
+			focusedRow: '',
+			capturedSeq: Date.now() + $savedViewApplySeq
+		};
 	});
+	let tableMountKey = $derived(
+		`${tableScope}|${$savedViewApplySeq}|${savedViewUrl ? page.url.search : ''}`
+	);
 	let openingResource = false;
 	let inFlightTargetPath: string | null = null;
 
@@ -107,6 +156,16 @@
 	let selectedLoading = $state(false);
 	let selectedError = $state<string | null>(null);
 	let selectedErrorType = $state<'forbidden' | 'notfound' | 'error'>('notfound');
+	let selectedForbidden = $state<{ err: ApiClientError; resource: string; namespace: string } | null>(null);
+	let selectedForbiddenInfo = $derived(
+		selectedErrorType === 'forbidden' && selectedForbidden
+			? explainForbiddenError(
+					selectedForbidden.err,
+					{ verb: 'get', resource: selectedForbidden.resource, namespace: selectedForbidden.namespace },
+					loc
+				)
+			: null
+	);
 	let selectedAbortController: AbortController | null = null;
 	let selectedRequestGen = 0;
 
@@ -128,6 +187,9 @@
 	let inspectorFullscreen = $state(false);
 	let splittingResize = $state(false);
 	let workbenchEl = $state<HTMLDivElement | null>(null);
+	let workbenchWidth = $state(0);
+	const canSplit = $derived(wideScreen.current && (!workbenchWidth || workbenchWidth >= LIST_AND_DIVIDER_WIDTH + INSPECTOR_MIN_WIDTH));
+	const visibleInspectorWidth = $derived(clampInspectorWidth(inspectorWidth, workbenchWidth));
 	let tableRef = $state<ResourceTable | undefined>(undefined);
 	let lastOpenedRowKey = $state('');
 	let canPortForward = $state(false);
@@ -138,14 +200,65 @@
 
 	let actionsEnabled = $state(false);
 	let actionMessage = $state('');
+	let createdJobLink = $state<{ name: string; href: string } | null>(null);
 	let actionDialog = $state<{
 		clusterId: string; resource: ActionResource; action: ActionKind;
 		target?: {namespace: string; name: string; uid: string; replicas?: number};
+		draft?: {yaml: string; expectedResourceVersion: string};
 	} | null>(null);
-	let writableResource = $derived(actionsEnabled && isActionResource(resource) ? resource : null);
+	let workloadActionTarget = $state<{
+		clusterId: string;
+		namespace: string;
+		name: string;
+		uid: string;
+		accepted?: boolean;
+	} | null>(null);
+	let bulkDialog = $state<{
+		clusterId: string;
+		resource: 'deployments' | 'statefulsets';
+		action: 'scale' | 'restart';
+		targets: RawResource[];
+	} | null>(null);
+	let clusterProtected = $derived($activeClusterProtection?.protected === true);
+	let writableResource = $derived(actionsEnabled && !clusterProtected && isActionResource(resource) ? resource : null);
+	let bulkActionsAvailable = $derived(
+		actionsEnabled && !clusterProtected && (resource === 'deployments' || resource === 'statefulsets')
+	);
 	let actionTarget = $derived(!selectedLoading && selectedResource && selectedResource.metadata.name === selectedItemName &&
 		selectedResource.metadata.namespace === selectedItemNamespace && selectedResource.metadata.uid &&
 		!selectedResource.metadata.deletionTimestamp ? selectedResource : null);
+	let visibleWorkloadAction = $derived.by(() => {
+		const target = workloadActionTarget;
+		if (!target || target.clusterId !== clusterId || resource !== 'cronjobs') {
+			return null;
+		}
+		if (!actionsEnabled && !target.accepted) {
+			return null;
+		}
+		if (filterNamespace !== '*' && target.namespace !== filterNamespace) {
+			return null;
+		}
+		const inList = items.find(
+			(r) =>
+				r.metadata.uid === target.uid &&
+				r.metadata.name === target.name &&
+				r.metadata.namespace === target.namespace
+		);
+		const fallbackSelected =
+			!inList &&
+			!selectedLoading &&
+			selectedResource &&
+			selectedResource.metadata.uid === target.uid &&
+			selectedResource.metadata.name === target.name &&
+			selectedResource.metadata.namespace === target.namespace
+				? selectedResource
+				: null;
+		const match = inList || fallbackSelected;
+		if (!match) return null;
+		const eligible = Boolean(actionsEnabled && extractWorkloadIdentity(match));
+		if (!eligible && !target.accepted) return null;
+		return { clusterId: target.clusterId, source: match, targetEligible: eligible };
+	});
 	let actionTargetItem = $derived.by(() => {
 		const t = actionDialog?.target;
 		if (!t) return null;
@@ -213,6 +326,9 @@
 		if (actionDialog?.target && sameResourceIdentity(actionDialog.target, id)) {
 			actionDialog = null;
 		}
+		if (workloadActionTarget && sameResourceIdentity(workloadActionTarget, id)) {
+			workloadActionTarget = null;
+		}
 		if (contextMenu && sameResourceIdentity(metaIdentity(contextMenu.item), id)) {
 			contextMenu = null;
 		}
@@ -278,7 +394,7 @@
 		const routeCluster = clusterId;
 		const type = resource;
 		actionsEnabled = false;
-		if (!routeCluster || !isActionResource(type)) return;
+		if (!routeCluster || (!isActionResource(type) && type !== 'cronjobs')) return;
 		const controller = new AbortController();
 		resourceActionsEnabled(controller.signal).then(enabled => {
 			if (!controller.signal.aborted) actionsEnabled = enabled;
@@ -291,10 +407,45 @@
 	});
 
 	$effect(() => {
+		if (workloadActionTarget && !visibleWorkloadAction) workloadActionTarget = null;
+	});
+
+	$effect(() => {
 		void page.url.pathname;
 		void filterNamespace;
 		actionDialog = null;
+		workloadActionTarget = null;
 	});
+
+	let lastBulkTableScope = untrack(() => tableScope);
+	$effect(() => {
+		const nextScope = tableScope;
+		if (nextScope !== lastBulkTableScope) {
+			lastBulkTableScope = nextScope;
+			untrack(() => {
+				bulkDialog = null;
+			});
+		}
+	});
+
+	function openBulkWorkloadAction(action: 'scale' | 'restart', targets: RawResource[]) {
+		if (!bulkActionsAvailable || bulkDialog || targets.length === 0) return;
+		if (resource !== 'deployments' && resource !== 'statefulsets') return;
+		const frozen = targets
+			.filter((item) => Boolean(extractWorkloadIdentity(item)))
+			.slice(0, 10)
+			.map((item) => JSON.parse(JSON.stringify(item)) as RawResource);
+		if (frozen.length === 0) return;
+		bulkDialog = { clusterId, resource, action, targets: frozen };
+	}
+
+	function handleBulkDialogClose(attempted: boolean) {
+		bulkDialog = null;
+		tableRef?.clearBulkSelection();
+		if (attempted) {
+			reloadActionScope();
+		}
+	}
 
 	function openResourceAction(action: ActionKind, explicitTarget?: RawResource) {
 		if (!writableResource || actionDialog) return;
@@ -309,6 +460,57 @@
 			}};
 		}
 		actionMessage = '';
+		createdJobLink = null;
+	}
+
+	function openCronJobRunAction(target?: RawResource | null) {
+		if (!actionsEnabled || resource !== 'cronjobs' || workloadActionTarget) return;
+		const identity = extractWorkloadIdentity(target);
+		if (!identity) return;
+		actionMessage = '';
+		createdJobLink = null;
+		workloadActionTarget = {
+			clusterId,
+			namespace: identity.namespace,
+			name: identity.name,
+			uid: identity.uid
+		};
+	}
+
+	function refreshAfterWorkloadAction() {
+		stopWatch();
+		const generation = ++scopeGeneration;
+		void loadResources(generation).then(() => {
+			if (generation === scopeGeneration && !selectedLoading) void syncSelectedResource();
+		});
+	}
+
+	function handleWorkloadActionAccepted(info: WorkloadActionAccepted) {
+		const target = workloadActionTarget;
+		if (target) {
+			workloadActionTarget = { ...target, accepted: true };
+		}
+		if (info.action === 'runJob' && info.jobName && target) {
+			const href = resourceReferencePath(
+				target.clusterId,
+				{ apiVersion: 'batch/v1', kind: 'Job', name: info.jobName },
+				target.namespace
+			);
+			actionMessage = tr(
+				loc,
+				`Запрос принят: Job ${info.jobName} поставлен на создание. Состояние ресурсов обновляется.`,
+				`Request accepted: Job ${info.jobName} submitted. Resource state is refreshing.`
+			);
+			createdJobLink = href ? { name: info.jobName, href } : null;
+		} else {
+			actionMessage = tr(
+				loc,
+				'Запрос принят Kubernetes. Состояние ресурсов обновляется.',
+				'Request accepted by Kubernetes. Resource state is refreshing.'
+			);
+			createdJobLink = null;
+		}
+		refreshAfterWorkloadAction();
 	}
 
 	function reloadActionScope() {
@@ -320,8 +522,48 @@
 		});
 	}
 
+	function openDraftEditPreview(draft: { yaml: string; uid: string; resourceVersion: string }) {
+		if (!writableResource || actionDialog || !selectedResource) return;
+		const ns = selectedResource.metadata.namespace;
+		if (!ns || ns === '_cluster' || ns === '*') return;
+		if (
+			selectedResource.metadata.uid !== draft.uid ||
+			selectedResource.metadata.resourceVersion !== draft.resourceVersion
+		) {
+			return;
+		}
+		const replicas = selectedResource.spec?.replicas;
+		actionDialog = {
+			clusterId,
+			resource: writableResource,
+			action: 'edit',
+			target: {
+				uid: selectedResource.metadata.uid,
+				namespace: ns,
+				name: selectedResource.metadata.name,
+				replicas: typeof replicas === 'number' ? replicas : undefined
+			},
+			draft: {
+				yaml: draft.yaml,
+				expectedResourceVersion: draft.resourceVersion
+			}
+		};
+		actionMessage = '';
+		createdJobLink = null;
+	}
+
+	function clearDraftEditPreview() {
+		if (actionDialog?.draft) {
+			actionDialog = null;
+		}
+	}
+
 	function actionAccepted() {
-		actionMessage = visibleAction?.action === 'delete'
+		const accepted = visibleAction;
+		if (accepted?.target && (accepted.action === 'edit' || accepted.action === 'delete')) {
+			deleteYamlDraft(accepted.clusterId, accepted.resource, accepted.target.namespace, accepted.target.name);
+		}
+		actionMessage = accepted?.action === 'delete'
 			? tr(loc, 'Запрос на удаление принят. Объект может ещё завершаться.', 'Deletion request accepted. Resource may still be terminating.')
 			: tr(loc, 'Запрос принят Kubernetes. Состояние ресурсов обновляется.', 'Request accepted by Kubernetes. Resource state is refreshing.');
 		reloadActionScope();
@@ -334,9 +576,9 @@
 	let abortController: AbortController | null = null;
 
 	// Tabs & container from query params
-	let activeTab = $derived.by<'overview' | 'events' | 'yaml' | 'rollout' | 'logs'>(() => {
+	let activeTab = $derived.by<InspectorTabName>(() => {
 		const t = page.url.searchParams.get('tab');
-		if (t === 'events' || t === 'yaml' || t === 'rollout' || t === 'logs') return t;
+		if (t === 'events' || t === 'timeline' || t === 'yaml' || t === 'rollout' || t === 'logs') return t;
 		return 'overview';
 	});
 
@@ -348,7 +590,7 @@
 
 	$effect(() => {
 		if (selectedLoading || !selectedResource || !savedTableView) return;
-		if (wideScreen.current && !inspectorFullscreen && !error) return;
+		if (canSplit && !inspectorFullscreen && !error) return;
 		const { name, namespace, uid } = selectedResource.metadata;
 		const row = uid || `${namespace}/${name}`;
 		const identity = `${tableScope}:${row}`;
@@ -415,6 +657,7 @@
 			resourceVersion = res.resourceVersion;
 			activeResourceCount.set(items.length);
 			error = null;
+			listForbidden = null;
 
 			if (items.length > 0 && (resource === 'pods' || resource === 'nodes')) {
 				void loadBatchMetrics(currentGen);
@@ -434,19 +677,25 @@
 			if (err instanceof ApiClientError) {
 				if (err.status === 403) {
 					errorType = 'forbidden';
-					error = err.message || tr(loc, '403: Недостаточно прав для чтения ресурсов', '403: Insufficient permissions to read resources');
+					const ns = schema.scope === 'Cluster' ? '_cluster' : filterNamespace;
+					listForbidden = { err, resource, namespace: ns };
+					error = explainForbiddenError(err, { verb: 'list', resource, namespace: ns }, loc).message;
 				} else if (err.code === 'TLS_ERROR') {
 					errorType = 'tls';
+					listForbidden = null;
 					error = err.message || tr(loc, 'Ошибка TLS сертификата', 'TLS certificate error');
 				} else if (err.code === 'UNREACHABLE') {
 					errorType = 'offline';
+					listForbidden = null;
 					error = err.message || tr(loc, 'Кластер недоступен', 'Cluster unavailable');
 				} else {
 					errorType = 'error';
+					listForbidden = null;
 					error = err.message || tr(loc, 'Ошибка загрузки ресурсов', 'Failed to load resources');
 				}
 			} else {
 				errorType = 'error';
+				listForbidden = null;
 				error = err?.message || tr(loc, 'Не удалось загрузить ресурсы', 'Failed to load resources');
 			}
 		} finally {
@@ -675,6 +924,7 @@
 			}
 			selectedResource = fetched;
 			selectedError = null;
+			selectedForbidden = null;
 		} catch (err: any) {
 			if (currentSelectedGen !== selectedRequestGen) return;
 			if (err?.name === 'AbortError') return;
@@ -682,9 +932,12 @@
 			selectedResource = null;
 			if (err instanceof ApiClientError && err.status === 403) {
 				selectedErrorType = 'forbidden';
-				selectedError = err.message || tr(loc, '403: Недостаточно прав для чтения объекта', '403: Insufficient permissions to read resource');
+				const ns = selectedItemNamespace || '_cluster';
+				selectedForbidden = { err, resource, namespace: ns };
+				selectedError = explainForbiddenError(err, { verb: 'get', resource, namespace: ns }, loc).message;
 			} else if (err instanceof ApiClientError && err.status === 404) {
 				selectedErrorType = 'notfound';
+				selectedForbidden = null;
 				selectedError = tr(
 					loc,
 					`Ресурс ${resource}/${selectedItemNamespace ? selectedItemNamespace + '/' : ''}${selectedItemName} не найден в кластере.`,
@@ -692,6 +945,7 @@
 				);
 			} else {
 				selectedErrorType = 'error';
+				selectedForbidden = null;
 				selectedError = err?.message || tr(loc, 'Ошибка загрузки объекта', 'Failed to load resource');
 			}
 		} finally {
@@ -732,6 +986,7 @@
 			contextMenu = null;
 			actionDialog = null;
 			error = null;
+			listForbidden = null;
 			loading = true;
 
 			activeClusterId.set(clusterId);
@@ -868,7 +1123,7 @@
 			) {
 				return;
 			}
-			if (document.querySelector('.popover-menu.open, [role="menu"], [role="dialog"], [aria-modal="true"]')) {
+			if (document.querySelector('dialog[open], .popover-menu.open, [role="menu"], [role="dialog"], [aria-modal="true"]')) {
 				return;
 			}
 			e.preventDefault();
@@ -1014,7 +1269,7 @@
 
 	function itemUrl(
 		item: RawResource,
-		tab?: 'overview' | 'events' | 'yaml' | 'rollout' | 'logs'
+		tab?: InspectorTabName
 	): URL {
 		const url = resourceListUrl();
 		url.pathname += `/${encodeURIComponent(item.metadata.namespace || '_cluster')}/${encodeURIComponent(item.metadata.name)}`;
@@ -1114,7 +1369,7 @@
 		} finally {
 			openingResource = false;
 			inFlightTargetPath = null;
-			if (wideScreen.current && !inspectorFullscreen && !error && lastOpenedRowKey) {
+			if (canSplit && !inspectorFullscreen && !error && lastOpenedRowKey) {
 				await tick();
 				const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
 				if (!activeEl || activeEl === document.body || activeEl.closest('tr[data-resource-row]')) {
@@ -1209,7 +1464,6 @@
 		e.preventDefault();
 		splittingResize = true;
 		const containerRect = workbenchEl.getBoundingClientRect();
-		const maxW = Math.max(360, Math.floor(containerRect.width * 0.72));
 		function onMove(moveEvent: PointerEvent) {
 			const next = clampInspectorWidth(Math.round(containerRect.right - moveEvent.clientX), containerRect.width);
 			inspectorWidth = next;
@@ -1227,25 +1481,17 @@
 	}
 
 	function handleSplitKeydown(e: KeyboardEvent) {
-		const rectWidth = workbenchEl ? workbenchEl.getBoundingClientRect().width : 0;
-		const maxW = rectWidth > 0 ? Math.max(360, Math.floor(rectWidth * 0.72)) : 920;
-		if (e.key === 'ArrowLeft') {
-			e.preventDefault();
-			inspectorWidth = Math.min(maxW, inspectorWidth + 24);
-			saveInspectorWidth(inspectorWidth);
-		} else if (e.key === 'ArrowRight') {
-			e.preventDefault();
-			inspectorWidth = Math.max(340, inspectorWidth - 24);
-			saveInspectorWidth(inspectorWidth);
-		} else if (e.key === 'Home') {
-			e.preventDefault();
-			inspectorWidth = 340;
-			saveInspectorWidth(inspectorWidth);
-		} else if (e.key === 'End') {
-			e.preventDefault();
-			inspectorWidth = Math.min(920, maxW);
-			saveInspectorWidth(inspectorWidth);
+		let next: number;
+		switch (e.key) {
+			case 'ArrowLeft': next = visibleInspectorWidth + 24; break;
+			case 'ArrowRight': next = visibleInspectorWidth - 24; break;
+			case 'Home': next = INSPECTOR_MIN_WIDTH; break;
+			case 'End': next = INSPECTOR_MAX_WIDTH; break;
+			default: return;
 		}
+		e.preventDefault();
+		inspectorWidth = clampInspectorWidth(next, workbenchWidth);
+		saveInspectorWidth(inspectorWidth);
 	}
 
 	function updateInspectorUrl(url: URL) {
@@ -1257,7 +1503,7 @@
 		});
 	}
 
-	function handleTabChange(newTab: 'overview' | 'events' | 'yaml' | 'rollout' | 'logs') {
+	function handleTabChange(newTab: InspectorTabName) {
 		const url = new URL(page.url.href);
 		url.searchParams.set('tab', newTab);
 		return updateInspectorUrl(url);
@@ -1315,32 +1561,75 @@
 				<button class={action === 'delete' ? 'btn btn-danger' : 'hdr-btn'} type="button" onclick={() => openResourceAction(action)}>{getActionLabel(action, loc)}</button>
 			{/each}
 		</div>
+	{:else if actionsEnabled && !clusterProtected && resource === 'cronjobs' && extractWorkloadIdentity(actionTarget)}
+		<div class="resource-write-actions" aria-label={tr(loc, 'Операции с ресурсом', 'Resource actions')}>
+			<button class="hdr-btn" type="button" onclick={() => openCronJobRunAction(actionTarget)}>
+				{tr(loc, 'Запустить Job сейчас', 'Run Job now')}
+			</button>
+		</div>
+	{:else if actionsEnabled && clusterProtected}
+		<p class="muted" style="font-size: 11.5px; margin: 0;">
+			{tr(loc, 'Кластер защищён: операции изменения скрыты.', 'Cluster protected: mutating actions hidden.')}
+		</p>
 	{/if}
 {/snippet}
 
-{#if actionMessage}<p class="alert alert-info action-result" role="status">{actionMessage}</p>{/if}
+{#if actionMessage}
+	<p class="alert alert-info action-result" role="status">
+		<span>{actionMessage}</span>
+		{#if createdJobLink}
+			{' '}
+			<a class="detail-sub-link" href={createdJobLink.href}>{tr(loc, 'Открыть Job', 'Open Job')}: {createdJobLink.name}</a>
+		{/if}
+	</p>
+{/if}
 
 {#if !selectedItemName && error}
 	<div class="clusters-scroll">
 		<ErrorState
 			type={errorType}
-			message={error}
-			actionLabel={t(loc, 'retry')}
-			onAction={() => loadResources(++scopeGeneration)}
+			title={listForbiddenInfo?.title}
+			message={listForbiddenInfo?.message ?? error}
+			actionLabel={listForbiddenInfo && !listForbiddenInfo.showRetry ? undefined : t(loc, 'retry')}
+			onAction={listForbiddenInfo && !listForbiddenInfo.showRetry ? undefined : () => loadResources(++scopeGeneration)}
 		/>
 	</div>
 {:else}
-	{@const hideListPane = Boolean(selectedItemName) && (!wideScreen.current || inspectorFullscreen || Boolean(error))}
-	{@const splitInspectorActive = Boolean(selectedItemName) && !error && wideScreen.current && !inspectorFullscreen}
-	<div class="workbench-shell" bind:this={workbenchEl}>
+	{@const splitInspectorActive = Boolean(selectedItemName) && !error && canSplit && !inspectorFullscreen}
+	{@const hideListPane = Boolean(selectedItemName) && !splitInspectorActive}
+	<div class="workbench-shell" bind:this={workbenchEl} bind:clientWidth={workbenchWidth}>
 		{#if !error}
 			<div class="workbench-list-pane" style={hideListPane ? 'display: none;' : undefined}>
-				{#key tableScope}
+				<SavedViewsBar
+					{clusterId}
+					{resource}
+					namespace={schema.scope === 'Cluster' ? '_cluster' : filterNamespace}
+					captureCurrentView={() => tableRef?.captureView()}
+					onApplyView={(view: SavedResourceView) => {
+						const targetScope = JSON.stringify([view.clusterId, view.resource, view.namespace]);
+						const seq = bumpSavedViewApplySeq();
+						saveSessionTableView(targetScope, {
+							searchQuery: view.searchQuery,
+							sortColumn: view.sortColumn,
+							sortDirection: view.sortDirection,
+							hiddenColumns: {},
+							statusFilter: view.statusFilter,
+							scrollTop: 0,
+							scrollLeft: 0,
+							focusedRow: '',
+							capturedSeq: Date.now() + seq
+						});
+						void goto(buildSavedViewHref(view));
+					}}
+				/>
+				{#key tableMountKey}
 					<ResourceTable
 						bind:this={tableRef}
 						scope={tableScope}
 						items={scopePending ? [] : items}
 						kind={resource}
+						podLogClusterId={resource === 'pods' ? clusterId : undefined}
+						bulkActionsEnabled={bulkActionsAvailable}
 						loading={loading || scopePending}
 						{metricsAvailable}
 						{metricsMap}
@@ -1352,6 +1641,7 @@
 						onViewSnapshot={(view, originScope) => saveSessionTableView(originScope || tableScope, view)}
 						onRefresh={() => loadResources(++scopeGeneration)}
 						onCreate={writableResource ? () => openResourceAction('create') : undefined}
+						onBulkAction={bulkActionsAvailable ? openBulkWorkloadAction : undefined}
 						onContextMenuRequest={(item, anchor) => {
 							contextMenu = { item, anchor };
 						}}
@@ -1377,7 +1667,7 @@
 			<div
 				class="workbench-inspector-pane"
 				class:fullscreen={!splitInspectorActive}
-				style={splitInspectorActive ? `width: ${inspectorWidth}px;` : undefined}
+				style={splitInspectorActive ? `width: ${visibleInspectorWidth}px;` : undefined}
 			>
 				{#if selectedLoading}
 					<div style="padding: 48px; text-align: center; color: var(--text-muted); font-size: 13px;">
@@ -1391,16 +1681,20 @@
 						{activeTab}
 						{currentContainer}
 						{logMode}
-						isSidePane={wideScreen.current}
-						isFullscreen={inspectorFullscreen || !wideScreen.current || Boolean(error)}
+						isSidePane={canSplit}
+						isFullscreen={!splitInspectorActive}
 						isFavorite={isSelectedFavorite}
 						isTabPinned={Boolean(currentResourceTab?.pinned)}
+						{actionsEnabled}
+						{clusterProtected}
 						actions={resourceActionButtons}
+						onOpenDraftPreview={writableResource ? openDraftEditPreview : undefined}
+						onClearDraftPreview={clearDraftEditPreview}
 						onTabChange={handleTabChange}
 						onContainerChange={handleContainerChange}
 						onLogModeChange={handleLogModeChange}
 						onOpenLogs={handleOpenLogs}
-						onToggleFullscreen={wideScreen.current && !error ? () => (inspectorFullscreen = !inspectorFullscreen) : undefined}
+						onToggleFullscreen={canSplit && !error ? () => (inspectorFullscreen = !inspectorFullscreen) : undefined}
 						onToggleFavorite={() => selectedResource && toggleFavoriteForItem(selectedResource)}
 						onToggleTabPin={() => {
 							if (currentResourceTab) {
@@ -1426,10 +1720,12 @@
 					<div class="clusters-scroll">
 						<ErrorState
 							type={selectedErrorType}
-							title={selectedErrorType === 'forbidden' ? t(loc, 'forbiddenTitle') : t(loc, 'objectNotFound')}
-							message={selectedError || (loc === 'en' ? `Resource ${resource}/${selectedItemNamespace ? selectedItemNamespace + '/' : ''}${selectedItemName} was not found.` : `Ресурс ${resource}/${selectedItemNamespace ? selectedItemNamespace + '/' : ''}${selectedItemName} не найден в кластере.`)}
-							actionLabel={t(loc, 'backToList')}
-							onAction={() => void handleInspectorClose()}
+							title={selectedForbiddenInfo?.title ?? (selectedErrorType === 'forbidden' ? t(loc, 'forbiddenTitle') : t(loc, 'objectNotFound'))}
+							message={selectedForbiddenInfo?.message ?? (selectedError || (loc === 'en' ? `Resource ${resource}/${selectedItemNamespace ? selectedItemNamespace + '/' : ''}${selectedItemName} was not found.` : `Ресурс ${resource}/${selectedItemNamespace ? selectedItemNamespace + '/' : ''}${selectedItemName} не найден в кластере.`))}
+							actionLabel={selectedErrorType === 'forbidden' && selectedForbiddenInfo?.showRetry ? t(loc, 'retryShort') : t(loc, 'backToList')}
+							onAction={selectedErrorType === 'forbidden' && selectedForbiddenInfo?.showRetry ? () => void syncSelectedResource() : () => void handleInspectorClose()}
+							secondaryActionLabel={selectedErrorType === 'forbidden' && selectedForbiddenInfo?.showRetry ? t(loc, 'backToList') : undefined}
+							onSecondaryAction={selectedErrorType === 'forbidden' && selectedForbiddenInfo?.showRetry ? () => void handleInspectorClose() : undefined}
 						/>
 					</div>
 				{/if}
@@ -1458,6 +1754,11 @@
 		isFavorite={menuIsFav}
 		canPortForward={canPortForward && advertisedTCP(resource, menuItem).length > 0}
 		writeActions={menuWriteActions}
+		onRunJob={
+			actionsEnabled && resource === 'cronjobs' && extractWorkloadIdentity(menuItem)
+				? () => openCronJobRunAction(menuItem)
+				: undefined
+		}
 		onOpenTab={(tab, opts) => {
 			if (opts?.inBottomDock && tab === 'logs') {
 				handleOpenBottomLogs(menuItem);
@@ -1515,9 +1816,34 @@
 		apiVersion={schema.apiVersion}
 		action={visibleAction.action}
 		target={visibleAction.target}
+		initialYaml={visibleAction.draft?.yaml}
+		expectedResourceVersion={visibleAction.draft?.expectedResourceVersion}
 		onClose={() => (actionDialog = null)}
 		onAccepted={actionAccepted}
 		onReload={reloadActionScope}
+	/>
+{/if}
+
+{#if visibleWorkloadAction}
+	<WorkloadActionDialog
+		clusterId={visibleWorkloadAction.clusterId}
+		action="runJob"
+		source={visibleWorkloadAction.source}
+		targetEligible={visibleWorkloadAction.targetEligible}
+		onClose={() => (workloadActionTarget = null)}
+		onAccepted={handleWorkloadActionAccepted}
+		onRefresh={refreshAfterWorkloadAction}
+	/>
+{/if}
+
+{#if bulkDialog}
+	<BulkWorkloadDialog
+		clusterId={bulkDialog.clusterId}
+		resource={bulkDialog.resource}
+		action={bulkDialog.action}
+		targets={bulkDialog.targets}
+		items={scopePending ? [] : items}
+		onClose={handleBulkDialogClose}
 	/>
 {/if}
 

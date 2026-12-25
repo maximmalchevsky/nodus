@@ -19,6 +19,7 @@
 	import {
 		MAX_DEPLOYMENT_LOG_SOURCES,
 		SERVER_MAX_WS_SUBSCRIPTIONS,
+		buildPodLogCandidates,
 		formatLogStreamError,
 		loadDeploymentLogSources,
 		makeLogSourceKey,
@@ -38,14 +39,18 @@
 		X
 	} from '@lucide/svelte';
 
-	interface Props {
-		clusterId: string;
-		deployment: RawResource;
-		persistKey?: string;
-	}
+	type Props = { clusterId: string } & (
+		| { deployment: RawResource; persistKey?: string; pods?: never; onNavigate?: never }
+		| { pods: RawResource[]; onNavigate?: () => void; deployment?: never; persistKey?: never }
+	);
 
-	let { clusterId, deployment, persistKey }: Props = $props();
+	let { clusterId, deployment, pods, onNavigate, persistKey }: Props = $props();
 	let loc = $derived($localeStore);
+	let podCandidates = $derived(pods?.flatMap(pod => buildPodLogCandidates(clusterId, pod, loc)));
+
+	function podLabel(source: { namespace: string; podName: string }) {
+		return pods ? `${source.namespace}/${source.podName}` : source.podName;
+	}
 
 	let buffer = new BoundedLogBuffer();
 	let visibleLines = $state<LogEntry[]>([]);
@@ -221,14 +226,14 @@
 
 		const sourceMeta: LogEntrySource = {
 			key: candidate.key,
-			podName: candidate.podName,
+			podName: podLabel(candidate),
 			podUid: candidate.podUid,
 			container: candidate.container
 		};
 
 		const initialState: ActiveLogSourceState = {
 			key: candidate.key,
-			podName: candidate.podName,
+			podName: podLabel(candidate),
 			podUid: candidate.podUid,
 			namespace: candidate.namespace,
 			container: candidate.container,
@@ -242,7 +247,6 @@
 		};
 		activeSources = [...activeSources, initialState];
 
-		let initialSyncDone = false;
 		let handle: PodLogStreamHandle | null = null;
 		const isCurrentHandle = () =>
 			Boolean(handle) &&
@@ -258,41 +262,8 @@
 				container: candidate.container,
 				ready: candidate.canStream
 			},
-			(snap) => {
-				// Ignore passive subsequent snapshot updates after initial attach (raw events feed our combined buffer).
-				if (initialSyncDone || !isCurrentHandle()) return;
-				initialSyncDone = true;
-
-				if (snap.rawError) {
-					const message = formatLogStreamError(snap.rawError);
-					updateSource(candidate.key, (src) => ({
-						...src,
-						subId: null,
-						status: 'error',
-						errorMessage: message
-					}));
-					unsubscribeOne(candidate.key);
-					return;
-				}
-				if (snap.streamFinished) {
-					updateSource(candidate.key, (src) => ({ ...src, subId: null, status: 'eof' }));
-					unsubscribeOne(candidate.key);
-					return;
-				}
-				if (snap.entries.length > 0 && options?.tailLines !== 0) {
-					buffer.addLines(
-						snap.entries.filter((e) => !e.isGap).map((e) => e.raw),
-						sourceMeta
-					);
-					updateSource(candidate.key, (src) => ({
-						...src,
-						subId: snap.subId,
-						status: snap.subId ? 'active' : src.status,
-						lineCount: snap.entries.length
-					}));
-					refreshVisibleLines();
-				}
-			},
+			// Snapshot is read once after acquisition. All subsequent lines arrive via onRawEvent.
+			() => {},
 			{
 				tailLines: options?.tailLines ?? 200,
 				onRawEvent: (ev) => {
@@ -354,6 +325,16 @@
 		sourceHandles.set(candidate.key, handle);
 		const snap = handle.getSnapshot();
 		const activeSubId = handle.subId();
+		if (snap.entries.length && options?.tailLines !== 0) {
+			const lines = snap.entries.filter((entry) => !entry.isGap).map((entry) => entry.raw);
+			buffer.addLines(lines, sourceMeta);
+			updateSource(candidate.key, (src) => ({
+				...src,
+				status: activeSubId ? 'active' : src.status,
+				lineCount: lines.length
+			}));
+			refreshVisibleLines();
+		}
 		if (snap.rawError) {
 			const message = formatLogStreamError(snap.rawError);
 			updateSource(candidate.key, (src) => ({
@@ -401,9 +382,12 @@
 			return;
 		}
 		reconcileNotice = false;
+		reconcileCandidates(nextResult.candidates);
+	}
 
+	function reconcileCandidates(candidates: DeploymentLogCandidate[]) {
 		const availableByKey = new Map(
-			nextResult.candidates
+			candidates
 				.filter((c) => c.canStream && c.podUid)
 				.map((c) => [makeLogSourceKey(c.podUid, c.container), c])
 		);
@@ -420,11 +404,13 @@
 					...src,
 					subId: null,
 					status: 'stale',
-					errorMessage: tr(
-						loc,
-						'Источник больше не найден с прежним UID в цепочке Deployment (возможно, Pod пересоздан с новым UID).',
-						'Source is no longer found with the previous UID in the Deployment chain (Pod may have been recreated).'
-					)
+					errorMessage: pods
+						? tr(loc, 'Pod или контейнер больше недоступен.', 'Pod or container is no longer available.')
+						: tr(
+								loc,
+								'Источник больше не найден с прежним UID в цепочке Deployment (возможно, Pod пересоздан с новым UID).',
+								'Source is no longer found with the previous UID in the Deployment chain (Pod may have been recreated).'
+							)
 				};
 			}
 			return src;
@@ -432,6 +418,7 @@
 	}
 
 	async function refreshSources(preserveExisting = false) {
+		if (!deployment) return;
 		const generation = ++sourceRequestGen;
 		if (sourceAbortController) {
 			sourceAbortController.abort();
@@ -471,14 +458,35 @@
 		}
 	}
 
+	// The table owns the UID selection for the lifetime of the dialog. Never reselect
+	// a disconnected source when a watch update arrives or a pod is replaced.
+	$effect(() => {
+		const candidates = podCandidates;
+		if (!candidates) return;
+		untrack(() => {
+			if (!loadingSources) {
+				reconcileCandidates(candidates);
+				return;
+			}
+			loadingSources = false;
+			const defaults = new Map<string, DeploymentLogCandidate>();
+			for (const source of candidates) {
+				if (source.canStream && !defaults.has(source.podUid)) defaults.set(source.podUid, source);
+			}
+			for (const source of defaults.values()) addSource(source);
+			sourcePickerOpen = defaults.size !== pods?.length;
+		});
+	});
+
 	// Deployment identity guard: ignore resourceVersion watch bumps on the same Deployment UID.
 	$effect(() => {
+		if (!deployment) return;
 		const identity = `${clusterId}:${deployment.metadata?.namespace || ''}:${deployment.metadata?.name || ''}:${deployment.metadata?.uid || ''}`;
 		if (identity !== lastIdentity) {
 			lastIdentity = identity;
 			untrack(() => {
 				unsubscribeAllOwned();
-				const depUid = deployment.metadata?.uid || '';
+				const depUid = deployment?.metadata?.uid || '';
 				const restored = persistKey ? getPersistedDeploymentSession(persistKey) : null;
 				if (restored && restored.clusterId === clusterId && restored.deploymentUid === depUid) {
 					buffer.restore(restored.entries, {
@@ -627,7 +635,7 @@
 	let limitReached = $derived(activeSources.length >= MAX_DEPLOYMENT_LOG_SOURCES);
 
 	onDestroy(() => {
-		if (persistKey && deployment.metadata?.uid) {
+		if (persistKey && deployment?.metadata?.uid) {
 			savePersistedDeploymentSession(persistKey, {
 				clusterId,
 				deploymentUid: deployment.metadata.uid,
@@ -657,7 +665,7 @@
 
 <div class="dep-logs-shell">
 	<!-- Source selection bar -->
-	<section class="dep-sources-panel" aria-label={tr(loc, 'Источники логов Deployment', 'Deployment log sources')}>
+	<section class="dep-sources-panel" aria-label={pods ? tr(loc, 'Источники логов Pods', 'Pod log sources') : tr(loc, 'Источники логов Deployment', 'Deployment log sources')}>
 		<div class="dep-sources-bar">
 			<div class="dep-sources-summary">
 				<button
@@ -673,23 +681,27 @@
 					{/if}
 					<span>{tr(loc, 'Источники', 'Sources')} ({activeSources.length}/{MAX_DEPLOYMENT_LOG_SOURCES})</span>
 				</button>
-				<span class="dep-limit-note" title={tr(loc, `UI-лимит ${MAX_DEPLOYMENT_LOG_SOURCES} источников сохраняет запас под активные watch-подписки (лимит сессии WebSocket: ${SERVER_MAX_WS_SUBSCRIPTIONS}).`, `UI limit of ${MAX_DEPLOYMENT_LOG_SOURCES} sources keeps headroom for active watches (WebSocket session limit: ${SERVER_MAX_WS_SUBSCRIPTIONS}).`)}>
-					{tr(loc, `Лимит: ${MAX_DEPLOYMENT_LOG_SOURCES} из ${SERVER_MAX_WS_SUBSCRIPTIONS} WS-подписок`, `Limit: ${MAX_DEPLOYMENT_LOG_SOURCES} of ${SERVER_MAX_WS_SUBSCRIPTIONS} WS subscriptions`)}
-				</span>
+				{#if deployment}
+					<span class="dep-limit-note" title={tr(loc, `UI-лимит ${MAX_DEPLOYMENT_LOG_SOURCES} источников сохраняет запас под активные watch-подписки (лимит сессии WebSocket: ${SERVER_MAX_WS_SUBSCRIPTIONS}).`, `UI limit of ${MAX_DEPLOYMENT_LOG_SOURCES} sources keeps headroom for active watches (WebSocket session limit: ${SERVER_MAX_WS_SUBSCRIPTIONS}).`)}>
+						{tr(loc, `Лимит: ${MAX_DEPLOYMENT_LOG_SOURCES} из ${SERVER_MAX_WS_SUBSCRIPTIONS} WS-подписок`, `Limit: ${MAX_DEPLOYMENT_LOG_SOURCES} of ${SERVER_MAX_WS_SUBSCRIPTIONS} WS subscriptions`)}
+					</span>
+				{/if}
 			</div>
 
-			<div class="dep-sources-actions">
-				<button
-					type="button"
-					class="hdr-btn hdr-btn-quiet"
-					disabled={loadingSources}
-					onclick={() => refreshSources(true)}
-					title={tr(loc, 'Обновить список Pod и контейнеров из цепочки владельцев', 'Refresh Pods and containers from ownership chain')}
-				>
-					<RefreshCw size={12} class={loadingSources ? 'spinning' : ''} aria-hidden="true" />
-					<span>{tr(loc, 'Обновить список', 'Refresh list')}</span>
-				</button>
-			</div>
+			{#if deployment}
+				<div class="dep-sources-actions">
+					<button
+						type="button"
+						class="hdr-btn hdr-btn-quiet"
+						disabled={loadingSources}
+						onclick={() => refreshSources(true)}
+						title={tr(loc, 'Обновить список Pod и контейнеров из цепочки владельцев', 'Refresh Pods and containers from ownership chain')}
+					>
+						<RefreshCw size={12} class={loadingSources ? 'spinning' : ''} aria-hidden="true" />
+						<span>{tr(loc, 'Обновить список', 'Refresh list')}</span>
+					</button>
+				</div>
+			{/if}
 		</div>
 
 		{#if activeSources.length > 0}
@@ -740,25 +752,28 @@
 						<span>{sourcesResult.replicaSetsError.message}</span>
 						<button type="button" class="hdr-btn" onclick={() => refreshSources(false)}>{tr(loc, 'Повторить', 'Retry')}</button>
 					</div>
-				{:else if sourcesResult}
-					{#if sourcesResult.replicaSetsTruncated || sourcesResult.podsTruncated}
+				{:else if sourcesResult || podCandidates}
+					{@const candidates = podCandidates ?? sourcesResult?.candidates ?? []}
+					{#if sourcesResult?.replicaSetsTruncated || sourcesResult?.podsTruncated}
 						<div class="alert alert-warning dep-sources-alert" role="status">
 							<span>
 								{sourcesResult.replicaSetsTruncationReason || sourcesResult.podsTruncationReason}
 							</span>
 						</div>
 					{/if}
-					{#if sourcesResult.podsError}
+					{#if sourcesResult?.podsError}
 						<div class="alert alert-warning dep-sources-alert" role="status">
 							<span>{sourcesResult.podsError.message}</span>
 							<button type="button" class="hdr-btn" onclick={() => refreshSources(true)}>{tr(loc, 'Повторить', 'Retry')}</button>
 						</div>
-					{:else if sourcesResult.candidates.length === 0}
+					{:else if candidates.length === 0}
 						<div class="dep-sources-msg">
-							{#if loc === 'en'}
-								No Pods with containers belonging to this Deployment in namespace <span class="dep-mono">{sourcesResult.namespace || '—'}</span>.
+							{#if pods}
+								{tr(loc, 'Нет доступных контейнеров в выбранных Pods.', 'No containers available in the selected Pods.')}
+							{:else if loc === 'en'}
+								No Pods with containers belonging to this Deployment in namespace <span class="dep-mono">{sourcesResult?.namespace || '—'}</span>.
 							{:else}
-								В namespace <span class="dep-mono">{sourcesResult.namespace || '—'}</span> нет Pod с контейнерами, принадлежащих этому Deployment.
+								В namespace <span class="dep-mono">{sourcesResult?.namespace || '—'}</span> нет Pod с контейнерами, принадлежащих этому Deployment.
 							{/if}
 						</div>
 					{:else}
@@ -772,7 +787,7 @@
 							</div>
 						{/if}
 						<ul class="dep-candidate-list" aria-label={tr(loc, 'Доступные контейнеры Pod', 'Available Pod containers')}>
-							{#each sourcesResult.candidates as candidate (candidate.key)}
+							{#each candidates as candidate (candidate.key)}
 								{@const isSelected = activeSources.some((s) => s.key === candidate.key)}
 								{@const disabled = !candidate.canStream || (!isSelected && limitReached)}
 								<li class="dep-candidate-row" class:dep-candidate-selected={isSelected}>
@@ -784,7 +799,7 @@
 											onchange={() => toggleCandidate(candidate)}
 										/>
 										<span class="dep-candidate-name">
-											{candidate.podName}
+											{podLabel(candidate)}
 											<span class="dep-candidate-sep">/</span>
 											<span class="dep-candidate-container">
 												{candidate.init ? 'init/' : ''}{candidate.container}
@@ -807,14 +822,14 @@
 										{#if candidate.previousLogPath}
 											<a
 												class="detail-sub-link dep-candidate-link"
-												href={candidate.previousLogPath}
+												href={candidate.previousLogPath} onclick={onNavigate}
 												title={candidate.previousLogReason || tr(loc, 'Открыть предыдущие логи контейнера', 'Open previous container logs')}
 											>
 												{tr(loc, 'Предыдущие логи', 'Previous logs')}
 											</a>
 										{/if}
 										{#if candidate.eventsPath}
-											<a class="detail-sub-link dep-candidate-link" href={candidate.eventsPath}>
+											<a class="detail-sub-link dep-candidate-link" href={candidate.eventsPath} onclick={onNavigate}>
 												Events
 											</a>
 										{/if}
@@ -1120,6 +1135,8 @@
 	}
 
 	.dep-sources-panel {
+		max-height: 48%;
+		overflow-y: auto;
 		flex-shrink: 0;
 		background: var(--bg-sidebar);
 		border-bottom: 1px solid var(--border);

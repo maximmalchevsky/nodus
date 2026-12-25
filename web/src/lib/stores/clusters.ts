@@ -28,19 +28,46 @@ export const activeCluster = derived(
 	}
 );
 
-export async function loadClusters(): Promise<ClusterSummary[]> {
+let inFlightClusters: Promise<ClusterSummary[]> | null = null;
+
+export function loadClustersWithError(): Promise<ClusterSummary[]> {
+	if (inFlightClusters) {
+		return inFlightClusters;
+	}
 	clustersLoading.set(true);
 	clustersError.set(null);
+	const promise = api
+		.getClusters()
+		.then((items) => {
+			clustersStore.set(items);
+			return items;
+		})
+		.catch((err: any) => {
+			const msg =
+				err?.message ||
+				tr(
+					get(localeStore),
+					'Не удалось загрузить список подключений',
+					'Failed to load cluster connections'
+				);
+			clustersError.set(msg);
+			throw err;
+		})
+		.finally(() => {
+			if (inFlightClusters === promise) {
+				inFlightClusters = null;
+				clustersLoading.set(false);
+			}
+		});
+	inFlightClusters = promise;
+	return promise;
+}
+
+export async function loadClusters(): Promise<ClusterSummary[]> {
 	try {
-		const items = await api.getClusters();
-		clustersStore.set(items);
-		return items;
-	} catch (err: any) {
-		const msg = err?.message || tr(get(localeStore), 'Не удалось загрузить список подключений', 'Failed to load cluster connections');
-		clustersError.set(msg);
+		return await loadClustersWithError();
+	} catch {
 		return [];
-	} finally {
-		clustersLoading.set(false);
 	}
 }
 

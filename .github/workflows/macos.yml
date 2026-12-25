@@ -1,0 +1,108 @@
+name: macOS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'macos/**'
+      - 'cmd/nodus-mac-helper/**'
+      - 'cmd/nodus-fixture/**'
+      - 'internal/kube/**'
+      - 'internal/fixture/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build and test ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+      - name: Validate version, test and package
+        id: build
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag must be v$version to match Info.plist"
+            exit 1
+          fi
+          swift --version
+          go version
+          make -C macos package VERSION="$version" ARCH="$ARCH"
+          echo "zip=macos/dist/Nodus-$version-macos-$ARCH.zip" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-${{ matrix.arch }}
+          path: ${{ steps.build.outputs.zip }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: Publish macOS release
+    needs: package
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: macos-*
+          merge-multiple: true
+          path: packages
+      - name: Check both archives and publish
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          files=("Nodus-$version-macos-arm64.zip" "Nodus-$version-macos-x86_64.zip")
+          for file in "${files[@]}"; do
+            unzip -tq "$file"
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat > notes.md <<'EOF'
+          Nodus — нативный клиент Kubernetes для macOS 14 и новее. Работает в режиме чтения.
+
+          | Процессор Mac | Архив |
+          | --- | --- |
+          | Apple Silicon (серия M) | `arm64.zip` |
+          | Intel | `x86_64.zip` |
+
+          Распакуйте подходящий ZIP и перенесите Nodus.app в «Программы».
+          Для сверки скачанного архива сравните результат `shasum -a 256 <файл.zip>` с SHA256SUMS.
+
+          Сборки подписаны локально (ad hoc), без Developer ID и нотариализации Apple. macOS может заблокировать первый запуск.
+          EOF
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Nodus $version" --notes-file notes.md

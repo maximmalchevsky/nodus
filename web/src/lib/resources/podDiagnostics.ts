@@ -22,6 +22,7 @@ export interface PodObservation {
 	source: string;
 	severity: 'info' | 'warning' | 'error';
 	container?: string;
+	nextStep?: string;
 }
 
 export function getPodContainers(pod: RawResource): PodContainer[] {
@@ -67,6 +68,44 @@ export function currentLogAvailability(pod: RawResource, name: string, loc: AppL
 
 const readinessConditions = new Set(['Ready', 'ContainersReady', 'Initialized', 'PodScheduled', 'PodReadyToStartContainers']);
 
+function terminationCheck(container: PodContainer, end: Fields, loc: AppLocale): string {
+	if (end.reason === 'OOMKilled') {
+		const limit = text(fields(fields(container.spec.resources).limits).memory);
+		return limit
+			? tr(loc, `Сверьте пик потребления памяти перед остановкой с лимитом контейнера ${limit}.`, `Compare peak memory use before termination with the container limit of ${limit}.`)
+			: tr(loc, 'Проверьте потребление памяти перед остановкой и события узла о нехватке памяти.', 'Check memory use before termination and node memory pressure events.');
+	}
+	if (end.exitCode === 137) {
+		return tr(loc,
+			'По коду 137 нельзя установить причину. Сопоставьте время остановки с событиями Pod и узла.',
+			'Exit code 137 alone does not identify the cause. Match the stop time to Pod and node events.'
+		);
+	}
+	return container.init
+		? tr(loc, 'Откройте логи init-контейнера. Проверьте, на каком шаге остановилась инициализация.', 'Open the init container logs to identify which startup step stopped.')
+		: tr(loc, 'Проверьте последние строки логов контейнера и параметры запуска в YAML.', 'Check the last container log lines and the startup arguments in YAML.');
+}
+
+function waitingCheck(container: PodContainer, reason: string, last: Fields, loc: AppLocale): string | undefined {
+	switch (reason) {
+		case 'CrashLoopBackOff':
+			if (last.reason === 'OOMKilled' || last.exitCode === 137) return terminationCheck(container, last, loc);
+			if (Object.keys(last).length) {
+				return tr(loc, 'Откройте предыдущие логи и найдите последнее сообщение перед перезапуском.', 'Open previous logs and check the last message before the restart.');
+			}
+			return tr(loc, 'В событиях Pod проверьте сообщения перед BackOff. Сверьте параметры запуска в YAML.', 'Check Pod events preceding BackOff and the startup arguments in YAML.');
+		case 'ErrImagePull':
+		case 'ImagePullBackOff':
+			return tr(loc, 'Сверьте имя и тег образа. В событиях проверьте ответ реестра и доступ через imagePullSecrets.', 'Verify the image name and tag. Check events for the registry response and verify access via imagePullSecrets.');
+		case 'InvalidImageName':
+			return tr(loc, 'Проверьте формат имени образа, тега и digest в YAML.', 'Verify the image name, tag and digest format in YAML.');
+		case 'CreateContainerConfigError':
+			return tr(loc, 'Сверьте ссылки на ConfigMap и Secret в YAML с именами объектов и ключей в этом namespace.', 'Match ConfigMap and Secret references in YAML to object names and keys in this namespace.');
+		case 'ContainerCreating':
+			return tr(loc, 'Проверьте события Pod о подключении томов и настройке сети.', 'Check Pod events for volume mounts and network setup.');
+	}
+}
+
 export function diagnosePod(pod: RawResource, loc: AppLocale = get(localeStore)): PodObservation[] {
 	const status = fields(pod.status);
 	const phase = text(status.phase);
@@ -76,6 +115,9 @@ export function diagnosePod(pod: RawResource, loc: AppLocale = get(localeStore))
 		message: [text(status.reason), text(status.message)].filter(Boolean).join(': ') ||
 			(phase === 'Pending' || phase === 'Failed' ? tr(loc, 'Причина не указана в данных Pod.', 'No reason reported in Pod data.') : ''),
 		source: 'status.phase / status.reason / status.message',
+		nextStep: status.reason === 'Evicted'
+			? tr(loc, 'Сверьте причину выселения Pod с событиями узла и доступными ресурсами.', 'Compare the eviction reason with node events and available resources.')
+			: undefined,
 		severity: phase === 'Failed' ? 'error' : phase === 'Pending' || !phase ? 'warning' : 'info'
 	}];
 	for (const condition of entries(status.conditions)) {
@@ -85,6 +127,9 @@ export function diagnosePod(pod: RawResource, loc: AppLocale = get(localeStore))
 			result.push({
 				title: `${type}: ${value}${type === 'Ready' && value === 'False' ? ' (NotReady)' : ''}`,
 				message: [text(condition.reason), text(condition.message)].filter(Boolean).join(': ') || tr(loc, 'Причина не указана в данных Pod.', 'No reason reported in Pod data.'),
+				nextStep: type === 'PodScheduled' && value === 'False' && condition.reason === 'Unschedulable'
+					? tr(loc, 'Найдите FailedScheduling в событиях. Сверьте requests, nodeSelector и tolerations с доступными узлами.', 'Look for FailedScheduling in events. Compare requests, nodeSelector and tolerations with available nodes.')
+					: undefined,
 				source: `status.conditions[type=${type}]`, severity: 'warning'
 			});
 		}
@@ -100,21 +145,35 @@ export function diagnosePod(pod: RawResource, loc: AppLocale = get(localeStore))
 	}
 	for (const c of containers) {
 		const state = fields(c.status.state);
+		const last = fields(fields(c.status.lastState).terminated);
 		const prefix = `${c.init ? 'init / ' : ''}${c.name}`;
 		if (state.waiting) {
 			const waiting = fields(state.waiting);
 			const reason = text(waiting.reason) || 'Waiting';
+			const runningInit = reason === 'PodInitializing'
+				? containers.find(candidate => candidate.init && candidate.spec.restartPolicy !== 'Always' && fields(candidate.status.state).running)
+				: undefined;
 			result.push({
 				title: `${prefix}: ${reason}`,
 				message: text(waiting.message) || tr(loc, 'Причина не указана в данных Pod.', 'No reason reported in Pod data.'),
 				source: `${c.source}.state.waiting`,
+				nextStep: runningInit
+					? tr(loc, `Инициализация продолжается. Проверьте ход запуска в логах ${runningInit.name}.`, `Initialization is in progress. Check the logs of ${runningInit.name} for progress.`)
+					: waitingCheck(c, reason, last, loc),
 				severity: ['CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull'].includes(reason) ? 'error' : 'warning',
 				container: c.name
 			});
 		} else if (state.terminated) {
 			const end = fields(state.terminated);
 			const code = typeof end.exitCode === 'number' ? end.exitCode : tr(loc, 'не указан', 'not reported');
-			result.push({ title: `${prefix}: ${text(end.reason) || 'Terminated'} · exit ${code}`, message: text(end.message), source: `${c.source}.state.terminated`, severity: end.exitCode === 0 ? 'info' : 'error', container: c.name });
+			result.push({
+				title: `${prefix}: ${text(end.reason) || 'Terminated'} · exit ${code}`,
+				message: [text(end.message), text(end.finishedAt)].filter(Boolean).join(' · '),
+				source: `${c.source}.state.terminated`,
+				severity: end.exitCode === 0 ? 'info' : 'error',
+				nextStep: end.exitCode === 0 ? undefined : terminationCheck(c, end, loc),
+				container: c.name
+			});
 		} else if (!state.running) {
 			result.push({
 				title: `${prefix}: ${tr(loc, 'состояние не сообщено', 'state not reported')}`,
@@ -128,11 +187,13 @@ export function diagnosePod(pod: RawResource, loc: AppLocale = get(localeStore))
 				title: `${prefix}: NotReady`,
 				message: tr(loc, 'ready=false. Причина не указана в данных контейнера.', 'ready=false. No reason reported in container data.'),
 				source: `${c.source}.ready`,
+				nextStep: c.spec.readinessProbe
+					? tr(loc, 'В событиях Unhealthy проверьте, сообщал ли kubelet об ошибках readinessProbe.', 'Check Unhealthy events for any readinessProbe failures reported by kubelet.')
+					: tr(loc, 'Сверьте время запуска с логами приложения и событиями Pod.', 'Compare the startup time with application logs and Pod events.'),
 				severity: 'warning',
 				container: c.name
 			});
 		}
-		const last = fields(fields(c.status.lastState).terminated);
 		if (Object.keys(last).length) {
 			const lastExit = typeof last.exitCode === 'number' ? last.exitCode : tr(loc, 'не указан', 'not reported');
 			result.push({
@@ -203,14 +264,13 @@ export function summarizePodOverview(pod: RawResource, loc: AppLocale = get(loca
 	const terminating = Boolean(pod.metadata?.deletionTimestamp);
 	const containers = getPodContainers(pod);
 	const regularContainers = containers.filter(c => !c.init);
-	const rawObservations = diagnosePod(pod);
-	const observations = [
-		...rawObservations.filter(o => o.severity === 'error'),
-		...rawObservations.filter(o => o.severity === 'warning'),
-		...rawObservations.filter(o => o.severity === 'info')
-	];
-	const hasErrorObs = rawObservations.some(o => o.severity === 'error');
-	const hasWarningObs = rawObservations.some(o => o.severity === 'warning');
+	// Prefer a concrete failure over a generic phase of the same severity.
+	const severity = { error: 0, warning: 1, info: 2 };
+	const observations = diagnosePod(pod, loc).sort((a, b) =>
+		severity[a.severity] - severity[b.severity] || Number(Boolean(b.nextStep)) - Number(Boolean(a.nextStep))
+	);
+	const hasErrorObs = observations.some(o => o.severity === 'error');
+	const hasWarningObs = observations.some(o => o.severity === 'warning');
 	const noContainerStates = containers.length === 0 || (phase === 'Running' && containers.every(c => !Object.keys(fields(c.status.state)).length));
 
 	let healthKind: PodOverviewSummary['healthKind'];

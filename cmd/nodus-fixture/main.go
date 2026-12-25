@@ -19,10 +19,22 @@ func main() {
 	acceptance := flag.Bool("acceptance-scenarios", false, "Enable test-only owner/node links, sidecar and completed init-container")
 	diagnostics := flag.Bool("diagnostic-scenarios", false, "Enable fictional Pod diagnostic states and related Events for testing")
 	discoveryScenarios := flag.Bool("discovery-scenarios", false, "Enable fictional API discovery, CRDs and Table scenarios")
-	resourceActions := flag.Bool("resource-action-scenarios", false, "Enable synthetic ConfigMap creation for Browser tests")
+	resourceActions := flag.Bool("resource-action-scenarios", false, "Enable synthetic resource action writes in apps (action-demo-* ConfigMaps, manual-* Jobs, web-frontend scale/patch/rollback; no controller simulation)")
+	bulkWorkloads := flag.Bool("bulk-workload-scenarios", false, "Enable 2 additional synthetic Deployments and 2 StatefulSets in apps for bulk scale/restart tests (use with --resource-action-scenarios; no controller simulation)")
 	telemetry := flag.Bool("telemetry-scenarios", false, "Enable synthetic resource metrics and previous logs")
+	capacity := flag.Bool("capacity-scenarios", false, "Enable synthetic capacity planning nodes, requests/limits, cordoned deficit, unassigned and completed Pods")
+	prometheus := flag.Bool("prometheus-scenarios", false, "Enable synthetic GET-only Prometheus query_range proxy responses and age fixture Pod/Node >24h")
+	loki := flag.Bool("loki-scenarios", false, "Enable synthetic nonpersistent SSAR and GET-only Loki query_range proxy responses")
+	access := flag.Bool("access-scenarios", false, "Enable synthetic NetworkPolicies, Pod ServiceAccounts, and RBAC lists for access visibility")
+	incidents := flag.Bool("incident-scenarios", false, "Enable synthetic incident diagnostics (diag-shop, diag-queue, diag-backup, PVCs, StorageClasses, node taints, scheduler Events)")
+	storage := flag.Bool("storage-scenarios", false, "Enable synthetic StorageClass-PV-PVC-Pod relationships (store-cache, pv-store-cache, store-api, store-lazy, store-broken)")
+	operations := flag.Bool("operations-scenarios", false, "Enable synthetic Stage 15-17 fixtures (quotas, limitranges, mixed workload requests, app-config/app-secret/data-pvc usages, CronJob/Job/Pod with stale UIDs)")
+	reliability := flag.Bool("reliability-scenarios", false, "Enable synthetic Stage 22-24 fixtures (rel-api colocated Deployment, rel-solo StatefulSet, PDBs, local/unverified PVCs, rel-client->rel-server TCP 443 NetworkPolicies)")
 	certificates := flag.Bool("certificate-scenarios", false, "Enable synthetic cert-manager certificates")
 	portForward := flag.Bool("port-forward-scenarios", false, "Enable local synthetic port-forward TCP echo")
+	helm := flag.Bool("helm-scenarios", false, "Enable synthetic Helm release history and preview data")
+	gitops := flag.Bool("gitops-scenarios", false, "Enable synthetic Argo CD and Flux objects")
+	fleetVariant := flag.Bool("fleet-variant", false, "Modify synthetic apps/web-frontend Deployment (image v2.0, replicas, CPU request, readinessProbe) for multi-cluster comparison")
 	flag.Parse()
 
 	if err := os.MkdirAll(*outDir, 0700); err != nil {
@@ -44,12 +56,53 @@ func main() {
 		fakeSrv.EnableAPIDiscoveryScenarios()
 	}
 
+	if *gitops {
+		fakeSrv.EnableGitOpsScenarios()
+	}
+	if *helm {
+		fakeSrv.EnableHelmScenarios()
+	}
 	if *resourceActions {
 		fakeSrv.EnableResourceActionScenarios()
+	}
+	if *bulkWorkloads {
+		fakeSrv.EnableBulkWorkloadScenarios()
 	}
 
 	if *telemetry {
 		fakeSrv.EnableTelemetryScenarios()
+	}
+
+	if *capacity {
+		fakeSrv.EnableCapacityScenarios()
+	}
+
+	if *prometheus {
+		fakeSrv.EnablePrometheusScenarios()
+	}
+
+	if *loki {
+		fakeSrv.EnableLokiScenarios()
+	}
+
+	if *access {
+		fakeSrv.EnableAccessScenarios()
+	}
+
+	if *incidents {
+		fakeSrv.EnableIncidentScenarios()
+	}
+
+	if *storage {
+		fakeSrv.EnableStorageScenarios()
+	}
+
+	if *operations {
+		fakeSrv.EnableOperationsScenarios()
+	}
+
+	if *reliability {
+		fakeSrv.EnableReliabilityScenarios()
 	}
 
 	if *certificates {
@@ -58,6 +111,9 @@ func main() {
 
 	if *portForward {
 		fakeSrv.EnablePortForwardScenarios()
+	}
+	if *fleetVariant {
+		fakeSrv.EnableFleetVariant()
 	}
 	kubeconfigBytes, err := fakeSrv.GenerateKubeconfig("nodus-fixture", *serverURL)
 	if err != nil {

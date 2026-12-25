@@ -9,12 +9,37 @@
  import { collectionPresentation } from '../../resources/discoveryPresentation';
  import { activeClusterId,activeResourceCount,isCurrentResourceClusterScoped,availableNamespacesStore,namespacesForbiddenStore } from '../../stores/clusters';
  import { localeStore, tr } from '../../i18n';
+ import { definitionsTarget, getCustomDefinition, type CustomDefinition, type CustomIntent } from '../../api/customResources';
+ import { resourceActionsEnabled } from '../../api/resourceActions';
+ import CustomResourceEditor from './CustomResourceEditor.svelte';
  import ResourceTable from './ResourceTable.svelte';
  import GenericResourceInspector from '../inspector/GenericResourceInspector.svelte';
  import ErrorState from '../common/ErrorState.svelte';
  let {clusterId,target,selectedNamespace,selectedName}:{clusterId:string;target:ResourceTarget;selectedNamespace?:string;selectedName?:string}=$props();
  let loc=$derived($localeStore);
  let descriptor=$state<DiscoveredResource|null>(null);let catalog=$state<DiscoveredResource[]>([]);let collection=$state<GenericCollectionResponse|null>(null);let selected=$state<RawResource|null>(null);let loading=$state(false);let error=$state('');let streamStatus=$state('');
+ let definition = $state<CustomDefinition|null>(null);
+ let writable = $state(false);
+ let schemaFailed = $state(false);
+ let editor = $state<CustomIntent['action']|null>(null);
+ let isDefinition = $derived(targetKey(target) === targetKey(definitionsTarget));
+ let versions = $derived(definition?.versions.filter(v => v.served) ?? []);
+ function switchVersion(version: string) {
+  const base = genericPath(clusterId, {...target, version});
+  const suffix = selectedName ? '/' + encodeURIComponent(selectedNamespace || '_cluster') + '/' + encodeURIComponent(selectedName) : '';
+  goto(base + suffix + page.url.search);
+ }
+ function completed(namespace: string, name: string) {
+  const action = editor;
+  editor = null;
+  if (action === 'edit') { void refresh(); return; }
+  const base = genericPath(clusterId, target);
+  const params = new URLSearchParams(page.url.search);
+  params.delete('tab');
+  if (action === 'create' && params.has('ns') && params.get('ns') !== '*') params.set('ns', namespace);
+  const suffix = action === 'create' ? '/' + encodeURIComponent(namespace) + '/' + encodeURIComponent(name) : '';
+  goto(base + suffix + (params.size ? '?' + params : ''));
+ }
  let lastIdentity='';let generation=0;let controller:AbortController|undefined;let subscription:string|undefined;let timer:ReturnType<typeof setTimeout>|undefined;let fetching=false;let dirty=false;let lastLoad=0;
  let activeTab=$derived<'overview'|'yaml'|'events'>(page.url.searchParams.get('tab')==='yaml'?'yaml':page.url.searchParams.get('tab')==='events'?'events':'overview');
  let presentation=$derived(descriptor&&collection?collectionPresentation(descriptor,collection,loc):null);
@@ -37,18 +62,75 @@
   }catch(e:any){if(g===generation&&e?.name!=='AbortError'){error=e?.message||tr(loc,'Не удалось прочитать API ресурс','Failed to read API resource');streamStatus='';}}
   finally{if(g===generation){loading=false;fetching=false;if(dirty)schedule(g);}}
  }
- async function bootstrap(g:number){loading=true;try{const found=await getDiscovery(clusterId,controller?.signal);if(g!==generation)return;catalog=found.resources;const d=found.resources.find(d=>targetKey(d)===targetKey(target));if(!d)throw new Error(found.failures.some(f=>f.group===target.group&&f.version===target.version)?tr(loc,'API group недоступна: тип не удалось подтвердить','API group unavailable: resource type could not be verified'):tr(loc,'Тип отсутствует в текущем discovery','Resource type missing from current discovery'));if(d.canonicalResource)throw new Error(tr(loc,'Для этого типа используйте специализированный экран из каталога','Use the built-in section from the catalog for this resource type'));descriptor=d;isCurrentResourceClusterScoped.set(!d.namespaced);
+ async function bootstrap(g:number){loading=true;try{const found=await getDiscovery(clusterId,controller?.signal);if(g!==generation)return;catalog=found.resources;let d=found.resources.find(d=>targetKey(d)===targetKey(target));
+   const preferred = d ?? catalog.find(r => r.group === target.group && r.resource === target.resource);
+   const name = isDefinition ? selectedName : target.resource + '.' + target.group;
+   if (name && preferred && !preferred.canonicalResource && target.group.includes('.') &&
+       catalog.some(r => targetKey(r) === targetKey(definitionsTarget) && r.verbs.includes('get'))) {
+    // Schema access is optional for clients that can read the preferred version.
+    const pending = getCustomDefinition(clusterId, name, controller?.signal).then(async def => {
+     if (g !== generation) return;
+     if (isDefinition) { definition = def; return; }
+     if (def.group !== target.group || def.resource !== target.resource || def.kind !== preferred.kind ||
+         def.namespaced !== preferred.namespaced || !def.versions.some(v => v.served && v.name === target.version)) return;
+     definition = def;
+     const enabled = await resourceActionsEnabled(controller?.signal);
+     if (g === generation) writable = enabled;
+    }).catch(() => {
+     if (g === generation && isDefinition) schemaFailed = true;
+    });
+    if (!d) {
+     await pending;
+     if (g !== generation) return;
+     if (definition) d = {...preferred, version: target.version};
+    }
+   }
+   if(!d)throw new Error(found.failures.some(f=>f.group===target.group&&f.version===target.version)?tr(loc,'API group недоступна: тип не удалось подтвердить','API group unavailable: resource type could not be verified'):tr(loc,'Тип отсутствует в текущем discovery','Resource type missing from current discovery'));if(d.canonicalResource)throw new Error(tr(loc,'Для этого типа используйте специализированный экран из каталога','Use the built-in section from the catalog for this resource type'));descriptor=d;isCurrentResourceClusterScoped.set(!d.namespaced);
    if(d.namespaced){void api.getAllResources(clusterId,'namespaces','_cluster',controller?.signal).then(result=>{if(g===generation){availableNamespacesStore.set(result.items.map(r=>r.metadata.name));namespacesForbiddenStore.set(false);}}).catch((e:any)=>{if(g===generation){availableNamespacesStore.set([]);namespacesForbiddenStore.set(e?.status===403);}});}
    await refresh(g);
   }catch(e:any){if(g===generation&&e?.name!=='AbortError'){error=e?.message||tr(loc,'Не удалось прочитать discovery','Failed to read discovery');loading=false;}}
  }
- $effect(()=>{const identity=JSON.stringify([clusterId,targetKey(target),page.url.searchParams.get('ns')||'*',selectedNamespace,selectedName]);if(identity!==lastIdentity){lastIdentity=identity;generation++;reset();controller=new AbortController();descriptor=null;collection=null;selected=null;error='';streamStatus='';activeClusterId.set(clusterId);activeResourceCount.set(null);availableNamespacesStore.set([]);namespacesForbiddenStore.set(false);isCurrentResourceClusterScoped.set(true);const g=generation;untrack(()=>{void bootstrap(g);});}});
+ $effect(()=>{const identity=JSON.stringify([clusterId,targetKey(target),page.url.searchParams.get('ns')||'*',selectedNamespace,selectedName]);if(identity!==lastIdentity){lastIdentity=identity;generation++;reset();definition=null;schemaFailed=false;writable=false;editor=null;controller=new AbortController();descriptor=null;collection=null;selected=null;error='';streamStatus='';activeClusterId.set(clusterId);activeResourceCount.set(null);availableNamespacesStore.set([]);namespacesForbiddenStore.set(false);isCurrentResourceClusterScoped.set(true);const g=generation;untrack(()=>{void bootstrap(g);});}});
  onDestroy(()=>{generation++;reset();activeResourceCount.set(null);});
  function tab(next:'overview'|'yaml'|'events'){const url=new URL(page.url.href);url.searchParams.set('tab',next);goto(url.pathname+url.search,{replace:true,reset:false});}
  function select(item:RawResource){if(!descriptor?.verbs.includes('get'))return;goto(`${genericPath(clusterId,target)}/${encodeURIComponent(item.metadata.namespace||'_cluster')}/${encodeURIComponent(item.metadata.name)}${page.url.search}`);}
 </script>
 {#if error}<div class="clusters-scroll"><a class="detail-sub-link" href={catalogPath(clusterId)}>{tr(loc,'Каталог API','API Catalog')}</a><ErrorState type="error" message={error} actionLabel={tr(loc,'Обновить','Refresh')} onAction={()=>descriptor?refresh():bootstrap(generation)}/></div>
-{:else if selected&&descriptor}<GenericResourceInspector {clusterId} {descriptor} resources={catalog} resource={selected} {activeTab} onTabChange={tab} onClose={()=>goto(genericPath(clusterId,target)+page.url.search)}/>
-{:else if presentation&&descriptor}<div class="generic-status"><a class="detail-sub-link" href={catalogPath(clusterId)}>{tr(loc,'Каталог API','API Catalog')}</a><span>{descriptor.group||'core'}/{descriptor.version} · {streamStatus}{loading?tr(loc,' · Обновление…',' · Refreshing…'):''}</span></div><ResourceTable presentation={presentation.schema} items={presentation.items} selectionEnabled={descriptor.verbs.includes('get')} {loading} onSelect={select} onRefresh={()=>refresh()}/>
+{:else if descriptor && (selected || presentation)}
+ {#if !selected || (definition && !isDefinition)}
+  <div class="generic-status">
+   {#if !selected}<a class="detail-sub-link" href={catalogPath(clusterId)}>{tr(loc,'Каталог API','API Catalog')}</a>{/if}
+   {#if definition && !isDefinition}
+    <a class="detail-sub-link" href={genericPath(clusterId, definitionsTarget) + '/_cluster/' + encodeURIComponent(target.resource + '.' + target.group)}>{target.resource}.{target.group}</a>
+    {#if versions.length > 1}
+     <select class="version" aria-label={tr(loc,'Версия API','API version')} value={target.version} onchange={e=>switchVersion(e.currentTarget.value)}>
+      {#each versions as v}<option value={v.name}>{v.name}</option>{/each}
+     </select>
+    {:else}<span>{target.version}</span>{/if}
+   {:else}<span>{descriptor.group||'core'}/{descriptor.version}</span>{/if}
+   <span class="watch">{streamStatus}{loading?tr(loc,' · Обновление…',' · Refreshing…'):''}</span>
+   {#if writable && definition && !isDefinition}
+    {#if !selected && descriptor.verbs.includes('create')}
+     <button class="btn btn-sm" onclick={()=>editor='create'}>{tr(loc,'Создать','Create')} {descriptor.kind}</button>
+    {:else if selected}
+     {#if descriptor.verbs.includes('update')}<button class="btn btn-sm" onclick={()=>editor='edit'}>{tr(loc,'Изменить YAML','Edit YAML')}</button>{/if}
+     {#if descriptor.verbs.includes('delete')}<button class="btn btn-sm" onclick={()=>editor='delete'}>{tr(loc,'Удалить','Delete')}</button>{/if}
+    {/if}
+   {/if}
+  </div>
+ {/if}
+ {#if selected}
+  <GenericResourceInspector {clusterId} {descriptor} {definition} {schemaFailed} resources={catalog} resource={selected} {activeTab} onTabChange={tab} onClose={()=>goto(genericPath(clusterId,target)+page.url.search)}/>
+ {:else if presentation}
+  <ResourceTable presentation={presentation.schema} items={presentation.items} selectionEnabled={descriptor.verbs.includes('get')} {loading} onSelect={select} onRefresh={()=>refresh()}/>
+ {/if}
 {:else}<div class="clusters-scroll">{tr(loc,'Загрузка API ресурса…','Loading API resource…')}</div>{/if}
-<style>.generic-status{display:flex;gap:16px;flex-wrap:wrap;padding:8px 20px;font-size:12px;color:var(--text-muted);overflow-wrap:anywhere}</style>
+{#if editor && descriptor && definition && writable && !isDefinition}
+ <CustomResourceEditor {clusterId} {descriptor} {definition} action={editor} resource={selected ?? undefined}
+  namespace={selectedNamespace || page.url.searchParams.get('ns') || '*'} onClose={()=>editor=null} onDone={completed}/>
+{/if}
+<style>
+ .generic-status{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 20px;font-size:12px;color:var(--text-muted);overflow-wrap:anywhere}
+ .watch{margin-right:auto}
+ .version{font:inherit;color:var(--text-primary);background:var(--bg-surface);border:1px solid var(--border-color);border-radius:4px;padding:3px 6px}
+</style>

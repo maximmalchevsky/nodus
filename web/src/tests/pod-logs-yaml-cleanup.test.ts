@@ -216,8 +216,9 @@ describe('Pod Logs and YAML visual cleanup & states', () => {
 		await settle();
 		const errBanner = target.querySelector('.yaml-error-banner');
 		expect(errBanner).not.toBeNull();
-		expect(errBanner?.textContent).toContain('403');
-		expect(errBanner?.textContent).toContain('RBAC denied');
+		expect(errBanner?.textContent).toContain('403 · Доступ запрещён');
+		expect(errBanner?.textContent).toContain('get pods в namespace «apps»');
+		expect(target.textContent).not.toContain('RBAC denied');
 
 		// Retry -> empty YAML state
 		errBanner?.querySelector('button')!.click();

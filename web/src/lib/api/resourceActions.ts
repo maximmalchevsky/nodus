@@ -13,6 +13,7 @@ export interface ResourceActionIntent {
 	yaml?: string;
 	replicas?: number;
 	expectedUid?: string;
+	expectedResourceVersion?: string;
 }
 export interface ResourceActionPreview {
 	previewId: string;

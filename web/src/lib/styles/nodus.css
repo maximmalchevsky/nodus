@@ -28,6 +28,7 @@
   --border-subtle: #27292e;
   --text: #d7d9de;
   --text-bright: #f5f5f7;
+  --brand-fg: #ffffff;
   --text-muted: #a2a6b0;
   --text-dim: #959aa6;
   --link: #79b4eb;
@@ -83,6 +84,7 @@
   --border-subtle: #eceef1;
   --text: #30343b;
   --text-bright: #171a20;
+  --brand-fg: #000000;
   --text-muted: #59616d;
   --text-dim: #656d79;
   --link: #2a5783;
@@ -135,6 +137,7 @@
     --border-subtle: #eceef1;
     --text: #30343b;
     --text-bright: #171a20;
+    --brand-fg: #000000;
     --text-muted: #59616d;
     --text-dim: #656d79;
     --link: #2a5783;
@@ -321,6 +324,11 @@ button, input, select, textarea {
   justify-content: center;
   padding: 6px 0 4px;
   gap: 6px;
+}
+
+.sidebar.collapsed .brand-line {
+  gap: 0;
+  justify-content: center;
 }
 
 .sidebar.collapsed .nav-tree {
@@ -535,7 +543,7 @@ button, input, select, textarea {
 
 .sidebar-brand-row {
   min-height: var(--header-height);
-  padding: 0 4px;
+  padding: 0 4px 0 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -547,16 +555,15 @@ button, input, select, textarea {
   align-items: center;
   gap: 8px;
   font-weight: 600;
-  font-size: 16px;
-  color: var(--text-bright);
+  font-size: 18px;
+  color: var(--brand-fg);
   text-decoration: none;
   border-radius: var(--radius-sm);
 }
 
 .brand-mark {
-  width: 18px;
-  height: 18px;
-  color: var(--accent);
+  display: block;
+  color: var(--brand-fg);
   flex-shrink: 0;
 }
 
@@ -1753,11 +1760,6 @@ button, input, select, textarea {
 
 .breadcrumb-sep {
   color: var(--text-dim);
-}
-
-.breadcrumb-kind {
-  color: var(--text-muted);
-  font-size: 13px;
 }
 
 .breadcrumb-title {
@@ -3050,12 +3052,25 @@ mark.yaml-match.active {
 
 .workbench-resizer {
   width: 5px;
+  padding: 0;
+  border: 0;
   flex-shrink: 0;
   cursor: col-resize;
-  background: var(--border);
+  background: var(--bg-main);
   position: relative;
   transition: background 0.12s ease;
   touch-action: none;
+}
+
+.workbench-resizer::before {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: var(--border);
+}
+
+.workbench-resizer:is(:hover, :focus-visible, .dragging)::before {
+  background: var(--accent);
 }
 
 .workbench-resizer:hover,

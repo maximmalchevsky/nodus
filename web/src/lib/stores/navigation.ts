@@ -31,6 +31,8 @@ export const SIDEBAR_MAX_WIDTH = 420;
 export const INSPECTOR_DEFAULT_WIDTH = 540;
 export const INSPECTOR_MIN_WIDTH = 340;
 export const INSPECTOR_MAX_WIDTH = 920;
+// Space for the resource list plus the draggable divider.
+export const LIST_AND_DIVIDER_WIDTH = 280 + 5;
 
 function canUseStorage(): boolean {
 	return (
@@ -79,7 +81,7 @@ export function clampInspectorWidth(width: number, containerWidth?: number): num
 	if (!Number.isFinite(width)) return INSPECTOR_DEFAULT_WIDTH;
 	const maxByContainer =
 		typeof containerWidth === 'number' && Number.isFinite(containerWidth) && containerWidth > 0
-			? Math.max(INSPECTOR_MIN_WIDTH + 20, Math.min(INSPECTOR_MAX_WIDTH, Math.floor(containerWidth * 0.72)))
+			? Math.min(INSPECTOR_MAX_WIDTH, containerWidth - LIST_AND_DIVIDER_WIDTH, Math.floor(containerWidth * 0.72))
 			: INSPECTOR_MAX_WIDTH;
 	return Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxByContainer, Math.round(width)));
 }

@@ -26,3 +26,6 @@ kubeconfig.*
 /web/node_modules/
 /web/.svelte-kit/
 /web/build/
+/macos/.build/
+/macos/.swiftpm/
+/macos/dist/

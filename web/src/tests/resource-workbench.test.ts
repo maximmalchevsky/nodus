@@ -328,8 +328,9 @@ describe('ResourceWorkbench: Selected Resource Identity & RBAC 403 Preservation'
 		flushSync();
 
 		// Must show 403 error, NOT 'Объект не найден'
-		expect(container.textContent).toContain('403 · Недостаточно прав');
-		expect(container.textContent).toContain('Недостаточно прав для чтения Pod secure-pod');
+		expect(container.textContent).toContain('403 · Доступ запрещён');
+		expect(container.textContent).toContain('get pods в namespace «kube-system»');
+		expect(container.textContent).not.toContain('Недостаточно прав для чтения Pod secure-pod');
 		expect(container.textContent).not.toContain('Объект не найден');
 
 		await unmount(app);
@@ -380,6 +381,7 @@ describe('ResourceWorkbench: Selected Resource Identity & RBAC 403 Preservation'
 
 		expect(container.querySelector('#detail-view')).not.toBeNull();
 		expect(container.textContent).toContain('app');
+		expect(container.textContent).not.toContain('list deployments');
 		expect(container.textContent).not.toContain('403: cluster-wide list forbidden');
 		expect(transport.subscribeResources).toHaveBeenCalledTimes(1);
 		expect(transport.subscribeResources).toHaveBeenCalledWith(
@@ -433,7 +435,9 @@ describe('ResourceWorkbench: Selected Resource Identity & RBAC 403 Preservation'
 		flushSync();
 
 		expect(container.querySelector('#detail-view')).toBeNull();
-		expect(container.textContent).toContain('403: cluster-wide list forbidden');
+		expect(container.textContent).toContain('403 · Доступ запрещён');
+		expect(container.textContent).toContain('list deployments во всех namespace (*)');
+		expect(container.textContent).not.toContain('403: cluster-wide list forbidden');
 
 		await unmount(listApp);
 	});
