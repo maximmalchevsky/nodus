@@ -22,6 +22,7 @@ enum ResourceKind: String, CaseIterable, Sendable {
     case networkPolicies, configMaps, secrets, persistentVolumeClaims, persistentVolumes
     case helm, gitOps
     case health, incidents, certificates
+    case discovery
 }
 
 struct ResourceReference: Hashable, Sendable {
@@ -73,6 +74,7 @@ final class Session {
     private(set) var health: HealthSummary?
     private(set) var incidents: IncidentSnapshot?
     private(set) var certificates: CertificateCalendar?
+    private(set) var discovery: DiscoveryResult?
     private(set) var truncated = false
     private(set) var namespaces: [String] = []
     private(set) var namespacesLoading = false
@@ -148,6 +150,10 @@ final class Session {
         let all = certificates?.certificates ?? []
         return search.isEmpty ? all : all.filter { $0.matches(search) }
     }
+    var filteredDiscovery: [DiscoveredResource] {
+        let all = discovery?.resources ?? []
+        return search.isEmpty ? all : all.filter { $0.matches(search) }
+    }
     var selected: Pod? {
         guard resource == .pods, let selection else { return nil }
         return filtered.first { $0.uid == selection }
@@ -200,6 +206,10 @@ final class Session {
         guard resource == .certificates, let selection else { return nil }
         return filteredCertificates.first { $0.id == selection }
     }
+    var selectedDiscovery: DiscoveredResource? {
+        guard resource == .discovery, let selection else { return nil }
+        return filteredDiscovery.first { $0.id == selection }
+    }
     var selectedReference: ResourceReference? {
         let key = Self.descriptorKey(for: resource)
         let clusterScoped = Self.isClusterScoped(resource)
@@ -230,7 +240,7 @@ final class Session {
                 namespace: clusterScoped ? "" : item.namespace,
                 uid: item.uid
             )
-        case .helm, .gitOps, .health, .incidents, .certificates:
+        case .helm, .gitOps, .health, .incidents, .certificates, .discovery:
             return nil
         }
     }
@@ -496,6 +506,83 @@ final class Session {
         return metrics
     }
 
+    func customResources(for item: DiscoveredResource, namespace: String) async throws -> CustomResourcesResult {
+        let scopedNamespace = namespace.trimmingCharacters(in: .whitespacesAndNewlines)
+        let response = try await fetchDiscoveryDetail(
+            for: item,
+            action: .customResources,
+            namespace: item.namespaced && !scopedNamespace.isEmpty ? scopedNamespace : nil
+        )
+        guard let result = response.customResources,
+              result.target == item.target,
+              result.kind == item.kind,
+              result.namespaced == item.namespaced else {
+            throw BridgeError.helper
+        }
+        var seenUIDs = Set<String>()
+        for entry in result.items {
+            guard !entry.uid.isEmpty, seenUIDs.insert(entry.uid).inserted else {
+                throw BridgeError.helper
+            }
+            if item.namespaced {
+                if scopedNamespace.isEmpty {
+                    guard !entry.namespace.isEmpty else { throw BridgeError.helper }
+                } else {
+                    guard entry.namespace == scopedNamespace else { throw BridgeError.helper }
+                }
+            } else {
+                guard entry.namespace.isEmpty else { throw BridgeError.helper }
+            }
+        }
+        return result
+    }
+
+    func customSchema(for item: DiscoveredResource) async throws -> CustomSchema {
+        let response = try await fetchDiscoveryDetail(for: item, action: .customSchema)
+        guard let schema = response.customSchema,
+              schema.target == item.target,
+              schema.kind == item.kind,
+              schema.namespaced == item.namespaced,
+              schema.versions.contains(where: { $0.name == item.version && $0.served }) else {
+            throw BridgeError.helper
+        }
+        return schema
+    }
+
+    private func fetchDiscoveryDetail(
+        for item: DiscoveredResource,
+        action: Request.Action,
+        namespace: String? = nil
+    ) async throws -> Response {
+        guard let connection,
+              let context,
+              resource == .discovery,
+              item.browsable,
+              selectedDiscovery == item else {
+            throw BridgeError.changed
+        }
+        let connectionID = connection.id
+        let contextName = context.name
+        let token = resourceRequestID
+        let query = Request(
+            action: action,
+            kubeconfig: connection.config,
+            context: contextName,
+            resource: item.id,
+            namespace: namespace
+        )
+        let response = try await transport(query)
+        try Task.checkCancellation()
+        guard self.connection?.id == connectionID,
+              self.context?.name == contextName,
+              self.resource == .discovery,
+              self.resourceRequestID == token,
+              self.selectedDiscovery == item else {
+            throw BridgeError.changed
+        }
+        return response
+    }
+
     private func fetchResourceDetail(
         for reference: ResourceReference,
         action: Request.Action
@@ -546,6 +633,7 @@ final class Session {
         case health(HealthSummary)
         case incidents(IncidentSnapshot)
         case certificates(CertificateCalendar)
+        case discovery(DiscoveryResult)
     }
 
     private func loadResource(retryDelays: [Duration]) {
@@ -683,6 +771,9 @@ final class Session {
             certificates = calendar
             truncated = false
             recordDerivedNamespaces(calendar.certificates.map(\.namespace), for: .certificates, scopedNamespace: scopedNamespace)
+        case .discovery(let result):
+            discovery = result
+            truncated = false
         }
     }
 
@@ -700,6 +791,7 @@ final class Session {
         health = nil
         incidents = nil
         certificates = nil
+        discovery = nil
     }
 
     private var hasSelectedItem: Bool {
@@ -716,6 +808,7 @@ final class Session {
             || selectedHealthRestart != nil
             || selectedIncident != nil
             || selectedCertificate != nil
+            || selectedDiscovery != nil
     }
 
     private func recordDerivedNamespaces(_ raw: [String], for kind: ResourceKind, scopedNamespace: String) {
@@ -740,12 +833,13 @@ final class Session {
         case health
         case incidents
         case certificates
+        case discovery
         case catalog(Request.Action)
     }
 
     private static func isClusterScoped(_ kind: ResourceKind) -> Bool {
         switch kind {
-        case .nodes, .namespaceList, .persistentVolumes, .health:
+        case .nodes, .namespaceList, .persistentVolumes, .health, .discovery:
             return true
         case .pods, .deployments, .services, .ingresses, .events,
              .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs,
@@ -779,6 +873,7 @@ final class Session {
         case .health: return "health"
         case .incidents: return "incidents"
         case .certificates: return "certificates"
+        case .discovery: return "discovery"
         }
     }
 
@@ -795,6 +890,7 @@ final class Session {
         case .health: return .health
         case .incidents: return .incidents
         case .certificates: return .certificates
+        case .discovery: return .discovery
         case .namespaceList: return .catalog(.namespaceList)
         case .replicaSets: return .catalog(.replicaSets)
         case .statefulSets: return .catalog(.statefulSets)
@@ -839,6 +935,8 @@ final class Session {
             return Request(action: .incidents, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
         case .certificates:
             return Request(action: .certificates, kubeconfig: kubeconfig, context: context, namespace: namespace)
+        case .discovery:
+            return Request(action: .discovery, kubeconfig: kubeconfig, context: context)
         case .catalog(let action):
             return Request(
                 action: action,
@@ -900,6 +998,9 @@ final class Session {
                 throw BridgeError.helper
             }
             return .certificates(calendar)
+        case .discovery:
+            guard let result = response.discovery else { throw BridgeError.helper }
+            return .discovery(result)
         case .catalog:
             guard let list = response.items else { throw BridgeError.helper }
             return .items(kind, list, truncated: response.truncated == true)

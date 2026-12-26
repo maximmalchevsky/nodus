@@ -26,7 +26,7 @@ enum ResourceGroup: String, CaseIterable, Identifiable, Sendable {
 
     var kinds: [ResourceKind] {
         switch self {
-        case .cluster: return [.nodes, .namespaceList, .events]
+        case .cluster: return [.nodes, .namespaceList, .events, .discovery]
         case .monitoring: return [.health, .incidents, .certificates]
         case .workloads: return [.pods, .deployments, .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs]
         case .delivery: return [.helm, .gitOps]
@@ -50,6 +50,7 @@ extension ResourceKind {
         case .services: return localized("services")
         case .ingresses: return localized("ingresses")
         case .events: return localized("events")
+        case .discovery: return localized("apiCatalog")
         case .nodes: return localized("nodes")
         case .namespaceList: return "Namespaces"
         case .replicaSets: return "ReplicaSets"
@@ -77,6 +78,7 @@ extension ResourceKind {
         case .services: return "Service"
         case .ingresses: return "Ingress"
         case .events: return "Event"
+        case .discovery: return "API Resource"
         case .nodes: return "Node"
         case .namespaceList: return "Namespace"
         case .replicaSets: return "ReplicaSet"
@@ -108,6 +110,7 @@ extension ResourceKind {
         case .services: return "network"
         case .ingresses: return "globe"
         case .events: return "list.bullet.rectangle"
+        case .discovery: return "books.vertical"
         case .nodes: return "cpu"
         case .namespaceList: return "square.stack.3d.up"
         case .replicaSets: return "square.on.square"
@@ -128,6 +131,7 @@ extension ResourceKind {
         case .health: return localized("findHealth")
         case .incidents: return localized("findIncidents")
         case .certificates: return localized("findCertificates")
+        case .discovery: return localized("findDiscovery")
         case .helm: return localized("findHelm")
         case .gitOps: return localized("findGitOps")
         default: return isNamespaced ? localized("find") : localized("findNodes")
@@ -146,6 +150,7 @@ extension ResourceKind {
         case .services: return localized("emptyServices")
         case .ingresses: return localized("emptyIngresses")
         case .events: return localized("emptyEvents")
+        case .discovery: return localized("emptyDiscovery")
         case .nodes: return localized("emptyNodes")
         default: return String(format: localized("emptyKind"), title)
         }
@@ -163,13 +168,14 @@ extension ResourceKind {
         case .services: return localized("loadFailedServices")
         case .ingresses: return localized("loadFailedIngresses")
         case .events: return localized("loadFailedEvents")
+        case .discovery: return localized("loadFailedDiscovery")
         case .nodes: return localized("loadFailedNodes")
         default: return String(format: localized("loadFailedKind"), title)
         }
     }
 
     var isNamespaced: Bool {
-        self != .nodes && self != .namespaceList && self != .persistentVolumes && self != .health
+        self != .nodes && self != .namespaceList && self != .persistentVolumes && self != .health && self != .discovery
     }
 }
 

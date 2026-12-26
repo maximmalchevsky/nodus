@@ -245,6 +245,8 @@ func handleRequest(ctx context.Context, raw []byte) any {
 		return runCertificates(ctx, parsed, req)
 	case "metrics":
 		return runMetrics(ctx, parsed, req)
+	case "discovery", "customResources", "customSchema":
+		return handleDiscovery(ctx, parsed, req)
 	default:
 		if resp, ok := handleCatalog(ctx, parsed, req); ok {
 			return resp
@@ -266,6 +268,11 @@ func decodeRequest(raw []byte) (Request, string) {
 	}
 	switch req.Action {
 	case "contexts", "namespaces", "nodes", "deployments", "services", "ingresses", "events", "resourceYAML", "resourceEvents", "pods", "logs", "previousLogs", "podDiagnostics", "helm", "helmHistory", "gitOps", "health", "incidents", "certificates", "metrics":
+		return req, ""
+	case "discovery", "customResources", "customSchema":
+		if !validDiscoveryRequest(req) {
+			return Request{}, errInvalidRequest
+		}
 		return req, ""
 	default:
 		if isCatalogAction(req.Action) {

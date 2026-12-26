@@ -190,6 +190,7 @@ struct Request: Encodable, Sendable {
         case resourceYAML, resourceEvents, podDiagnostics, metrics
         case helm, helmHistory, gitOps
         case health, incidents, certificates
+        case discovery, customResources, customSchema
         case namespaces, logs, previousLogs
     }
     let action: Action
@@ -219,6 +220,9 @@ struct Response: Decodable, Sendable {
     var incidents: IncidentSnapshot?
     var certificates: CertificateCalendar?
     var metrics: ResourceMetrics?
+    var discovery: DiscoveryResult?
+    var customResources: CustomResourcesResult?
+    var customSchema: CustomSchema?
     var namespaces: [String]?
     var diagnostics: PodDiagnostics?
     var yaml: String?

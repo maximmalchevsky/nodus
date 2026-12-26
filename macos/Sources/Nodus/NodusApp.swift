@@ -98,6 +98,7 @@ private struct WorkspaceCommands: Commands {
 
 private struct Workspace: View {
     @ViewState private var session = Session()
+    @ViewState private var browsingDiscovery: DiscoveredResource?
 
     var body: some View {
         @Bindable var model = session
@@ -113,6 +114,43 @@ private struct Workspace: View {
         .focusedSceneValue(\.session, session)
         .sheet(item: $model.pending) { file in
             ContextPicker(session: session, file: file)
+        }
+        .sheet(item: $browsingDiscovery) { item in
+            CustomResourceBrowseSheet(
+                session: session,
+                resource: item,
+                onClose: { browsingDiscovery = nil }
+            )
+            .id("\(session.connection?.id.uuidString ?? "")|\(session.context?.name ?? "")|\(item.id)|\(item.namespaced)|\(item.kind)")
+        }
+        .onChange(of: session.connection?.id) {
+            browsingDiscovery = nil
+        }
+        .onChange(of: session.context?.name) {
+            browsingDiscovery = nil
+        }
+        .onChange(of: session.resource) {
+            if session.resource != .discovery {
+                browsingDiscovery = nil
+            }
+        }
+        .onChange(of: session.selection) {
+            if let current = browsingDiscovery, session.selection != current.id {
+                browsingDiscovery = nil
+            }
+        }
+        .onChange(of: session.discovery) {
+            guard let current = browsingDiscovery else { return }
+            guard let updated = session.discovery?.resources.first(where: { $0.id == current.id }),
+                  updated.browsable else {
+                browsingDiscovery = nil
+                return
+            }
+            if updated.namespaced != current.namespaced
+                || updated.kind != current.kind
+                || updated.canonicalResource != current.canonicalResource {
+                browsingDiscovery = updated
+            }
         }
         .alert(localized("importFailed"), isPresented: Binding(
             get: { session.importError != nil }, set: { if !$0 { session.importError = nil } }
@@ -206,7 +244,11 @@ private struct Workspace: View {
             }
             .navigationSplitViewColumnWidth(min: 178, ideal: 226, max: 360)
         } detail: {
-            ResourceList(session: session)
+            ResourceList(session: session) { item in
+                if item.browsable {
+                    browsingDiscovery = item
+                }
+            }
                 .navigationTitle(session.resource.title)
                 .navigationSubtitle(navigationSubtitle)
                 .searchable(
@@ -218,8 +260,12 @@ private struct Workspace: View {
                     get: { session.inspector && hasSelectedResource },
                     set: { if hasSelectedResource { session.inspector = $0 } }
                 )) {
-                    ResourceInspectorShell(session: session)
-                        .inspectorColumnWidth(min: 300, ideal: 360, max: 680)
+                    ResourceInspectorShell(session: session) { item in
+                        if item.browsable {
+                            browsingDiscovery = item
+                        }
+                    }
+                    .inspectorColumnWidth(min: 300, ideal: 360, max: 680)
                 }
                 .toolbar {
                     ToolbarItemGroup {
@@ -252,6 +298,7 @@ private struct Workspace: View {
         case .health: return session.selectedHealthIssue != nil || session.selectedHealthRestart != nil
         case .incidents: return session.selectedIncident != nil
         case .certificates: return session.selectedCertificate != nil
+        case .discovery: return session.selectedDiscovery != nil
         case .helm: return session.selectedHelm != nil
         case .gitOps: return session.selectedGitOps != nil
         case .services: return session.selectedService != nil
@@ -265,6 +312,7 @@ private struct Workspace: View {
 
 private struct ResourceList: View {
     @Bindable var session: Session
+    var onBrowseDiscovery: (DiscoveredResource) -> Void = { _ in }
 
     private var visibleCount: Int {
         switch session.resource {
@@ -273,6 +321,7 @@ private struct ResourceList: View {
         case .health: return session.filteredHealthIssues.count + session.filteredHealthRestarts.count
         case .incidents: return session.filteredIncidents.count
         case .certificates: return session.filteredCertificates.count
+        case .discovery: return session.filteredDiscovery.count
         case .helm: return session.filteredHelm.count
         case .gitOps: return session.filteredGitOps.count
         case .services: return session.filteredServices.count
@@ -293,6 +342,7 @@ private struct ResourceList: View {
                 || session.filteredHealthRestarts.contains { $0.id == selectedID }
         case .incidents: return session.filteredIncidents.contains { $0.id == selectedID }
         case .certificates: return session.filteredCertificates.contains { $0.id == selectedID }
+        case .discovery: return session.filteredDiscovery.contains { $0.id == selectedID }
         case .helm: return session.filteredHelm.contains { $0.uid == selectedID }
         case .gitOps: return session.filteredGitOps.contains { $0.uid == selectedID }
         case .services: return session.filteredServices.contains { $0.uid == selectedID }
@@ -350,6 +400,8 @@ private struct ResourceList: View {
                     IncidentsContentView(session: session)
                 } else if session.resource == .certificates {
                     CertificatesContentView(session: session)
+                } else if session.resource == .discovery {
+                    DiscoveryContentView(session: session, onBrowse: onBrowseDiscovery)
                 } else if count == 0 {
                     if session.loading {
                         ProgressView()
@@ -454,6 +506,9 @@ private struct ResourceList: View {
                 }
                 if hasLoaded && session.truncated {
                     Text(session.resource.isNamespaced ? localized("limited") : localized("limitedNodes"))
+                        .foregroundStyle(.orange)
+                } else if hasLoaded && session.resource == .discovery && session.discovery?.partial == true {
+                    Text(localized("discoveryPartialShort"))
                         .foregroundStyle(.orange)
                 }
                 Spacer()

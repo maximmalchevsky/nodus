@@ -29,6 +29,7 @@ private struct InspectorSelectionKey: Hashable {
 
 struct ResourceInspectorShell: View {
     let session: Session
+    var onBrowseDiscovery: (DiscoveredResource) -> Void = { _ in }
     @ViewState private var tab: InspectorTab = .overview
     @ViewState private var tabOwnerKey: InspectorSelectionKey?
     @ViewState private var selectedContainer = ""
@@ -93,6 +94,11 @@ struct ResourceInspectorShell: View {
                     ingressStatus: session.certificates?.ingressStatus ?? "complete"
                 )
                 .id(certificate.id)
+            }
+        } else if session.resource == .discovery {
+            if let item = session.selectedDiscovery {
+                DiscoveryInspector(item: item, onBrowse: onBrowseDiscovery)
+                    .id(item.id)
             }
         } else {
             standardInspectorBody
