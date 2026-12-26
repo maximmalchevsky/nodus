@@ -1,0 +1,76 @@
+name: Publish web image
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag (e.g. v0.4.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nodus-web-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/web-image.yml
+    with:
+      release_tag: ${{ inputs.release_tag || '' }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: web-linux-*
+          merge-multiple: true
+          path: images
+
+      - name: Publish both verified architectures under one tag
+        working-directory: images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${RELEASE_TAG#v}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nodus-web"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          refs=()
+          for arch in amd64 arm64; do
+            file="nodus-web-$version-linux-$arch.tar.gz"
+            sha256sum --check "$file.sha256"
+            docker load -i "$file"
+            local_image="nodus-web:$version"
+            test "$(docker image inspect --format '{{.Architecture}}' "$local_image")" = "$arch"
+            ref="$image:$version-$arch"
+            docker tag "$local_image" "$ref"
+            docker push "$ref"
+            docker image rm "$local_image"
+            refs+=("$ref")
+          done
+
+          docker buildx imagetools create -t "$image:$version" "${refs[@]}"
+          docker buildx imagetools inspect --raw "$image:$version" |
+            jq -e '([.manifests[].platform | select(.os=="linux") | .architecture] | unique) == ["amd64","arm64"]'
+
+          # A rebuild of an older version must not roll back latest.
+          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [[ "$RELEASE_TAG" == "$newest" ]]; then
+            docker buildx imagetools create -t "$image:latest" "$image:$version"
+          fi
+          echo "Published \`$image:$version\` for linux/amd64 and linux/arm64." >> "$GITHUB_STEP_SUMMARY"

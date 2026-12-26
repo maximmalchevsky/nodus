@@ -1,0 +1,97 @@
+name: Web image
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Existing release tag to build. Defaults to the caller's commit.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Select source and image tag
+        id: source
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        run: |
+          ref="$GITHUB_SHA"
+          version="sha-${GITHUB_SHA:0:12}"
+          if [[ -n "$REQUESTED_TAG" || "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="${REQUESTED_TAG:-$GITHUB_REF_NAME}"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            version="${tag#v}"
+            if [[ -n "$REQUESTED_TAG" ]]; then ref="refs/tags/$tag"; fi
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "IMAGE=nodus-web:$version" >> "$GITHUB_ENV"
+          echo "ARCHIVE=nodus-web-$version-linux-$ARCH.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.source.outputs.ref }}
+          persist-credentials: false
+
+      - name: Build web console
+        run: |
+          docker build --provenance=false --tag "$IMAGE" --platform "linux/$ARCH" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" .
+          test "$(docker image inspect --format '{{.Architecture}}' "$IMAGE")" = "$ARCH"
+
+      - name: Verify the API, database and embedded UI
+        run: |
+          id=$(docker run --detach --publish 127.0.0.1:8080:8080 "$IMAGE")
+          trap 'docker rm -fv "$id" >/dev/null' EXIT
+          url=http://127.0.0.1:8080
+          curl -fsS --retry 8 --retry-delay 1 --retry-connrefused --max-time 5 "$url/api/v1/health" | jq -e '.status == "ok"'
+          curl -fsS --max-time 5 "$url/api/v1/ready" | jq -e '.status == "ready"'
+          curl -fsS --max-time 5 "$url/" -o "$RUNNER_TEMP/nodus.html"
+          grep -q '_app/immutable/' "$RUNNER_TEMP/nodus.html"
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+      - name: Check OS packages and compiled Go dependencies
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 "$IMAGE"
+
+      - name: Export verified image
+        if: github.event_name != 'pull_request' && github.event_name != 'schedule'
+        run: |
+          mkdir -p "$RUNNER_TEMP/images"
+          cd "$RUNNER_TEMP/images"
+          docker image save "$IMAGE" | gzip -n > "$ARCHIVE"
+          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+          docker image rm "$IMAGE"
+          docker image load --input "$ARCHIVE"
+          docker image inspect "$IMAGE" >/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request' && github.event_name != 'schedule'
+        with:
+          name: web-linux-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/images/nodus-web-*-linux-${{ matrix.arch }}.tar.gz
+            ${{ runner.temp }}/images/nodus-web-*-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
