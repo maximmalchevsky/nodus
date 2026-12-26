@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       release_tag:
-        description: Existing release tag to build. Defaults to the caller's commit.
+        description: Existing web release tag to build (e.g. web-v1.0.0). Defaults to the caller's commit.
         required: false
         type: string
 
@@ -39,8 +39,8 @@ jobs:
           version="sha-${GITHUB_SHA:0:12}"
           if [[ -n "$REQUESTED_TAG" || "$GITHUB_REF_TYPE" == tag ]]; then
             tag="${REQUESTED_TAG:-$GITHUB_REF_NAME}"
-            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            version="${tag#v}"
+            [[ "$tag" =~ ^web-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            version="${tag#web-v}"
             if [[ -n "$REQUESTED_TAG" ]]; then ref="refs/tags/$tag"; fi
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
@@ -62,9 +62,9 @@ jobs:
       - name: Verify the API, database and embedded UI
         run: |
           id=$(docker run --detach --publish 127.0.0.1:8080:8080 "$IMAGE")
-          trap 'docker rm -fv "$id" >/dev/null' EXIT
+          trap 'rc=$?; if [[ "$rc" -ne 0 ]]; then docker ps -a --filter "id=$id" || true; docker logs "$id" || true; fi; docker rm -fv "$id" >/dev/null' EXIT
           url=http://127.0.0.1:8080
-          curl -fsS --retry 8 --retry-delay 1 --retry-connrefused --max-time 5 "$url/api/v1/health" | jq -e '.status == "ok"'
+          curl -fsS --retry 15 --retry-delay 1 --retry-all-errors --max-time 5 "$url/api/v1/health" | jq -e '.status == "ok"'
           curl -fsS --max-time 5 "$url/api/v1/ready" | jq -e '.status == "ready"'
           curl -fsS --max-time 5 "$url/" -o "$RUNNER_TEMP/nodus.html"
           grep -q '_app/immutable/' "$RUNNER_TEMP/nodus.html"

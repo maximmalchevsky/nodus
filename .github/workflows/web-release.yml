@@ -2,11 +2,11 @@ name: Publish web image
 
 on:
   push:
-    tags: ['v*']
+    tags: ['web-v*']
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing version tag (e.g. v0.4.0)
+        description: Existing web version tag (e.g. web-v1.0.0)
         required: true
         type: string
 
@@ -44,8 +44,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         shell: bash
         run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          version="${RELEASE_TAG#v}"
+          [[ "$RELEASE_TAG" =~ ^web-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${RELEASE_TAG#web-v}"
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nodus-web"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io >/dev/null' EXIT
@@ -69,7 +69,7 @@ jobs:
 
           # A rebuild of an older version must not roll back latest.
           newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' |
-            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+            grep -E '^web-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
           if [[ "$RELEASE_TAG" == "$newest" ]]; then
             docker buildx imagetools create -t "$image:latest" "$image:$version"
           fi
