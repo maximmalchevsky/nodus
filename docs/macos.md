@@ -6,9 +6,9 @@
 
 The native SwiftUI and AppKit client runs on macOS 14 or later. A bundled Go helper connects to Kubernetes directly. You can use the app without starting the web console.
 
-## Install 0.2.0
+## Install 0.2.1
 
-Download `Nodus-0.2.0-macos-arm64.dmg` and `SHA256SUMS` from [the 0.2.0 release](https://github.com/maximmalchevsky/nodus/releases/tag/v0.2.0) on an Apple Silicon Mac. From the download directory, run the following check.
+Download `Nodus-0.2.1-macos-arm64.dmg` and `SHA256SUMS` from [the 0.2.1 release](https://github.com/maximmalchevsky/nodus/releases/tag/v0.2.1) on an Apple Silicon Mac. From the download directory, run the following check.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -16,9 +16,9 @@ shasum -a 256 -c SHA256SUMS
 
 If the checksum matches, open the disk image and drag Nodus to Applications. This build is ad hoc signed, without a Developer ID signature or Apple notarization. macOS may block the first launch.
 
-## Settings and updates in 0.2.0
+## Settings and updates in 0.2.1
 
-If you are upgrading from 0.1.0, quit Nodus and replace the old application with the copy from the disk image. Launch Nodus from Applications.
+If 0.2.0 closes at launch, or you are upgrading from 0.1.0, quit Nodus and replace the old application with the copy from the disk image. Launch Nodus from Applications.
 
 Open **Nodus → Settings** with `⌘,` or the gear on the welcome screen. **General** controls the appearance (system, light or dark) and the resource list opened after connecting. These choices persist across launches.
 
@@ -36,7 +36,7 @@ Choose a namespace from the list or enter one manually. If your account cannot l
 
 The first list request starts immediately. During the first five seconds, Nodus can retry transient network errors. It stops on TLS, configuration, authentication and permission errors. Switching scope or disconnecting cancels pending requests and retries.
 
-## Inspect resources in 0.2.0
+## Inspect resources in 0.2.1
 
 | Group | Resources |
 |---|---|

@@ -24,9 +24,9 @@
 
 ## macOS
 
-Upgrading from 0.1.0? Quit Nodus and replace the old app with the one from the disk image. From 0.2.0 onward, use **Nodus → Check for Updates**.
+If 0.2.0 closes at launch, or you are upgrading from 0.1.0, quit Nodus and replace the old app with the copy from the disk image. For future updates, use **Nodus → Check for Updates**.
 
-1. Download [Nodus 0.2.0 for Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.0/Nodus-0.2.0-macos-arm64.dmg) and [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.0/SHA256SUMS) into the same folder.
+1. Download [Nodus 0.2.1 for Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.1/Nodus-0.2.1-macos-arm64.dmg) and [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.1/SHA256SUMS) into the same folder.
 2. Run `shasum -a 256 -c SHA256SUMS` in that folder. Once the checksum matches, open the disk image and drag Nodus to Applications.
 3. Press `⌘O` to choose a kubeconfig. Review the API server address and context. If your account has limited access, select a specific namespace.
 

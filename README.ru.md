@@ -24,9 +24,9 @@
 
 ## macOS
 
-Для перехода с 0.1.0 закройте Nodus и замените приложение версией из DMG. Начиная с 0.2.0 используйте **Nodus → Проверить обновления**.
+Если 0.2.0 закрывается при запуске или вы переходите с 0.1.0, закройте Nodus и замените приложение версией из DMG. Для следующих обновлений используйте **Nodus → Проверить обновления**.
 
-1. Скачайте [Nodus 0.2.0 для Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.0/Nodus-0.2.0-macos-arm64.dmg) и [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.0/SHA256SUMS) в одну папку.
+1. Скачайте [Nodus 0.2.1 для Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.1/Nodus-0.2.1-macos-arm64.dmg) и [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.1/SHA256SUMS) в одну папку.
 2. В этой папке выполните `shasum -a 256 -c SHA256SUMS`. После проверки откройте DMG и перенесите Nodus в «Программы».
 3. Нажмите `⌘O`, выберите kubeconfig и проверьте адрес API и контекст. Если нет доступа ко всему кластеру, выберите конкретный namespace.
 
