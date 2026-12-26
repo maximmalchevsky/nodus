@@ -721,36 +721,36 @@ fileprivate extension PodTable {
     }
 
     enum L10n {
-        static var name: String { String(localized: "Name", table: "Table", bundle: .module) }
-        static var namespace: String { String(localized: "Namespace", table: "Table", bundle: .module) }
-        static var status: String { String(localized: "Status", table: "Table", bundle: .module) }
-        static var ready: String { String(localized: "Ready", table: "Table", bundle: .module) }
-        static var restarts: String { String(localized: "Restarts", table: "Table", bundle: .module) }
-        static var node: String { String(localized: "Node", table: "Table", bundle: .module) }
-        static var ip: String { String(localized: "IP", table: "Table", bundle: .module) }
-        static var age: String { String(localized: "Age", table: "Table", bundle: .module) }
-        static var podsTable: String { String(localized: "Pods", table: "Table", bundle: .module) }
-        static var copyPodName: String { String(localized: "Copy Pod Name", table: "Table", bundle: .module) }
-        static var showInspector: String { String(localized: "Show Inspector", table: "Table", bundle: .module) }
+        static var name: String { String(localized: "Name", table: "Table", bundle: .nodus) }
+        static var namespace: String { String(localized: "Namespace", table: "Table", bundle: .nodus) }
+        static var status: String { String(localized: "Status", table: "Table", bundle: .nodus) }
+        static var ready: String { String(localized: "Ready", table: "Table", bundle: .nodus) }
+        static var restarts: String { String(localized: "Restarts", table: "Table", bundle: .nodus) }
+        static var node: String { String(localized: "Node", table: "Table", bundle: .nodus) }
+        static var ip: String { String(localized: "IP", table: "Table", bundle: .nodus) }
+        static var age: String { String(localized: "Age", table: "Table", bundle: .nodus) }
+        static var podsTable: String { String(localized: "Pods", table: "Table", bundle: .nodus) }
+        static var copyPodName: String { String(localized: "Copy Pod Name", table: "Table", bundle: .nodus) }
+        static var showInspector: String { String(localized: "Show Inspector", table: "Table", bundle: .nodus) }
 
-        static var healthy: String { String(localized: "Healthy", table: "Table", bundle: .module) }
-        static var pending: String { String(localized: "In progress", table: "Table", bundle: .module) }
-        static var completed: String { String(localized: "Completed", table: "Table", bundle: .module) }
-        static var error: String { String(localized: "Error", table: "Table", bundle: .module) }
-        static var unknown: String { String(localized: "Unknown", table: "Table", bundle: .module) }
+        static var healthy: String { String(localized: "Healthy", table: "Table", bundle: .nodus) }
+        static var pending: String { String(localized: "In progress", table: "Table", bundle: .nodus) }
+        static var completed: String { String(localized: "Completed", table: "Table", bundle: .nodus) }
+        static var error: String { String(localized: "Error", table: "Table", bundle: .nodus) }
+        static var unknown: String { String(localized: "Unknown", table: "Table", bundle: .nodus) }
 
-        static var ageSecondsFormat: String { String(localized: "%llds", table: "Table", bundle: .module) }
-        static var ageMinutesFormat: String { String(localized: "%lldm", table: "Table", bundle: .module) }
-        static var ageHoursFormat: String { String(localized: "%lldh", table: "Table", bundle: .module) }
-        static var ageDaysFormat: String { String(localized: "%lldd", table: "Table", bundle: .module) }
-        static var ageYearsFormat: String { String(localized: "%lldy", table: "Table", bundle: .module) }
+        static var ageSecondsFormat: String { String(localized: "%llds", table: "Table", bundle: .nodus) }
+        static var ageMinutesFormat: String { String(localized: "%lldm", table: "Table", bundle: .nodus) }
+        static var ageHoursFormat: String { String(localized: "%lldh", table: "Table", bundle: .nodus) }
+        static var ageDaysFormat: String { String(localized: "%lldd", table: "Table", bundle: .nodus) }
+        static var ageYearsFormat: String { String(localized: "%lldy", table: "Table", bundle: .nodus) }
 
         static func containersTooltip(_ containers: String) -> String {
-            String(format: String(localized: "Containers: %@", table: "Table", bundle: .module), containers)
+            String(format: String(localized: "Containers: %@", table: "Table", bundle: .nodus), containers)
         }
 
         static func statusAccessibility(severity: String) -> String {
-            String(format: String(localized: "Status, %@", table: "Table", bundle: .module), severity)
+            String(format: String(localized: "Status, %@", table: "Table", bundle: .nodus), severity)
         }
     }
 }

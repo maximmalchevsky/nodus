@@ -8,6 +8,16 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--check-launch") {
+            guard Bundle.nodus.bundleURL.lastPathComponent == "Nodus_Nodus.bundle",
+                  localized("checkForUpdates") != "checkForUpdates",
+                  Bundle.nodus.url(forResource: "Table", withExtension: "strings") != nil,
+                  BrandAssets.horizontalLockup != nil, BrandAssets.menuSymbol18 != nil else {
+                exit(EXIT_FAILURE)
+            }
+            print("Nodus launch OK", Bundle.nodus.preferredLocalizations.first ?? "unknown")
+            exit(EXIT_SUCCESS)
+        }
         // The Dock can retain the generic icon after an in-place app update.
         guard let iconFile = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
               let url = Bundle.main.url(forResource: iconFile, withExtension: nil),

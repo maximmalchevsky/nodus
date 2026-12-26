@@ -1,10 +1,6 @@
 import AppKit
 import Observation
 
-func localized(_ key: String) -> String {
-    Bundle.module.localizedString(forKey: key, value: nil, table: "Localizable")
-}
-
 struct Connection: Identifiable {
     let id = UUID()
     let config: Data

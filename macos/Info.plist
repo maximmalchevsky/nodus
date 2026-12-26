@@ -7,8 +7,8 @@
     <key>CFBundleIdentifier</key><string>dev.nodus.macos</string>
     <key>CFBundleIconFile</key><string>Nodus.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>2</string>
-    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>0.2.1</string>
     <key>SUFeedURL</key><string>https://github.com/maximmalchevsky/nodus/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>A6Lc5wgPJ1mgZlwP05fAD2s2VjfKkdfkUpwNRif6oVg=</string>
     <key>SURequireSignedFeed</key><true/>

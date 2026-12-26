@@ -165,6 +165,7 @@ mkdir -p "$DMG_ROOT"
 COPYFILE_DISABLE=1 ditto --norsrc --noextattr --noqtn "$STAGE_APP" "$DMG_ROOT/Nodus.app"
 ln -s /Applications "$DMG_ROOT/Applications"
 find "$DMG_ROOT" \( -name '.DS_Store' -o -name '._*' \) -delete
+install -m 644 "$MACOS_DIR/FinderLayout.bin" "$DMG_ROOT/.DS_Store"
 
 TMP_DMG="$DIST_DIR/.Nodus-${VERSION}-macos-${ARCH}.$$.dmg"
 rm -f "$TMP_DMG"
@@ -198,7 +199,8 @@ if [ ! -d "$MOUNT_DIR/Nodus.app/Contents/Resources/Nodus_Nodus.bundle" ]; then
     echo "error: DMG missing Nodus_Nodus.bundle" >&2
     exit 1
 fi
-if find "$MOUNT_DIR" \( -name '.DS_Store' -o -name '._*' -o -name 'nodus-fixture' -o -name '__MACOSX' -o -name '.build' \) | grep -q .; then
+cmp "$MACOS_DIR/FinderLayout.bin" "$MOUNT_DIR/.DS_Store"
+if find "$MOUNT_DIR" ! -path "$MOUNT_DIR/.DS_Store" \( -name '.DS_Store' -o -name '._*' -o -name 'nodus-fixture' -o -name '__MACOSX' -o -name '.build' \) | grep -q .; then
     echo "error: unwanted file found inside DMG" >&2
     exit 1
 fi
@@ -215,6 +217,7 @@ if [ ! -s "$MOUNT_DIR/Nodus.app/Contents/Resources/$ICON_FILE" ]; then
     exit 1
 fi
 
+python3 "$SCRIPT_DIR/check-launch.py" "$MOUNT_DIR/Nodus.app"
 hdiutil detach "$MOUNT_DIR" -quiet
 MOUNT_DIR=""
 

@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 enum BrandAssets {
     static let horizontalLockup: NSImage? = {
-        guard let url = Bundle.module.url(forResource: "horizontal", withExtension: "svg"),
+        guard let url = Bundle.nodus.url(forResource: "horizontal", withExtension: "svg"),
               let image = NSImage(contentsOf: url) else {
             return nil
         }
@@ -15,13 +15,13 @@ enum BrandAssets {
     static let menuSymbol18: NSImage? = {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size)
-        if let url1x = Bundle.module.url(forResource: "NodusTemplate-18", withExtension: "png"),
+        if let url1x = Bundle.nodus.url(forResource: "NodusTemplate-18", withExtension: "png"),
            let data1x = try? Data(contentsOf: url1x),
            let rep1x = NSBitmapImageRep(data: data1x) {
             rep1x.size = size
             image.addRepresentation(rep1x)
         }
-        if let url2x = Bundle.module.url(forResource: "NodusTemplate-18@2x", withExtension: "png"),
+        if let url2x = Bundle.nodus.url(forResource: "NodusTemplate-18@2x", withExtension: "png"),
            let data2x = try? Data(contentsOf: url2x),
            let rep2x = NSBitmapImageRep(data: data2x) {
             rep2x.size = size
