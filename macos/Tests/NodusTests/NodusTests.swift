@@ -319,6 +319,99 @@ func readsPodsAndLogsThroughBundledHelper() async throws {
 @Test(.enabled(if: ProcessInfo.processInfo.environment["NODUS_TEST_FIXTURE"] != nil))
 @MainActor
 func readsHelmAndGitOpsThroughBundledHelper() async throws {
+    try await withFixtureSession(["--helm-scenarios", "--gitops-scenarios"]) { session in
+        // Helm list and history scoped to "apps".
+        session.selectResource(.helm)
+        try await waitFor { !session.loading }
+        #expect(session.error == nil)
+        #expect(session.resource == .helm)
+        #expect(session.namespace == "apps")
+        let gateway = try #require(session.helm.first { $0.name == "gateway" && $0.namespace == "apps" })
+        #expect(gateway.revision == 4 && gateway.chart == "edge-proxy" && gateway.status == "deployed")
+        session.selection = gateway.uid
+        #expect(session.selectedHelm == gateway)
+        #expect(session.selectedReference == nil)
+        let history = try await session.helmHistory(for: gateway)
+        #expect(history.count == 4)
+        #expect(history.first?.uid == gateway.uid)
+        #expect(history.map(\.revision) == [4, 3, 2, 1])
+
+        // All-namespaces Helm includes kube-system metrics.
+        session.selectNamespace("")
+        try await waitFor { !session.loading }
+        #expect(session.error == nil)
+        #expect(session.helm.contains { $0.name == "metrics" && $0.namespace == "kube-system" })
+
+        // GitOps across Argo CD and Flux.
+        session.selectResource(.gitOps)
+        try await waitFor { !session.loading }
+        #expect(session.error == nil)
+        #expect(session.resource == .gitOps)
+        let result = try #require(session.gitOps)
+        #expect(!result.installed.isEmpty)
+        #expect(result.items.contains { $0.name == "payments-api" && $0.provider == "Argo CD" })
+        session.gitOpsProvider = "Argo CD"
+        #expect(!session.filteredGitOps.isEmpty)
+        #expect(session.filteredGitOps.allSatisfy { $0.provider == "Argo CD" })
+        let argoApp = try #require(session.filteredGitOps.first { $0.name == "payments-api" })
+        session.selection = argoApp.uid
+        #expect(session.selectedGitOps == argoApp)
+        #expect(session.selectedReference == nil)
+        session.gitOpsProvider = "Flux"
+        #expect(session.selectedGitOps == nil)
+
+        session.disconnect()
+        #expect(session.resource == .pods && session.helm.isEmpty && session.helmSkipped == 0)
+        #expect(session.gitOps == nil && session.gitOpsProvider.isEmpty)
+        #expect(session.selectedHelm == nil && session.selectedGitOps == nil)
+    }
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["NODUS_TEST_FIXTURE"] != nil))
+@MainActor
+func readsMonitoringThroughBundledHelper() async throws {
+    try await withFixtureSession(["--telemetry-scenarios", "--incident-scenarios", "--certificate-scenarios"]) { session in
+        session.selection = try #require(session.pods.first { $0.name == "web-frontend-7f98d" }).uid
+        let pod = try #require(session.selectedReference)
+        let sample = try await session.metrics(for: pod)
+        #expect(sample.usage.cpu?.value == 0.125)
+        #expect(sample.usage.memory?.value == 64)
+        #expect(sample.containers?.first?.name == "frontend")
+
+        session.selectResource(.nodes)
+        try await waitFor { !session.loading }
+        session.selection = try #require(session.nodes.first { $0.name == "node-worker-1" }).uid
+        let node = try #require(session.selectedReference)
+        let usage = try await session.metrics(for: node)
+        #expect(usage.usage.cpu?.value == 0.75)
+        #expect(usage.usage.memory?.value == 256)
+
+        session.selectResource(.health)
+        try await waitFor { !session.loading }
+        #expect(session.health?.sources["pods"] == "ok")
+        #expect(session.health?.issues.isEmpty == false)
+        session.selectResource(.incidents)
+        try await waitFor { !session.loading }
+        let groups = try #require(session.incidents?.groups)
+        #expect(groups.contains { $0.ownerName == "diag-shop" && $0.members.count >= 2 })
+
+        session.selectResource(.certificates)
+        try await waitFor { !session.loading }
+        let certs = try #require(session.certificates?.certificates)
+        let web = try #require(certs.first { $0.name == "web-cert" })
+        #expect(web.ingresses.contains("web-ingress"))
+        #expect(computeCertificateStatus(web).tone == .expiringSoon)
+        let expired = try #require(certs.first { $0.name == "expired-cert" })
+        #expect(computeCertificateStatus(expired).tone == .expired)
+        session.selectNamespace("kube-system")
+        try await waitFor { !session.loading }
+        #expect(session.error == .notFound)
+        #expect(session.certificates == nil)
+    }
+}
+
+@MainActor
+func withFixtureSession(_ scenarios: [String], check: @MainActor (Session) async throws -> Void) async throws {
     let env = ProcessInfo.processInfo.environment
     let helper = try #require(env["NODUS_TEST_HELPER"])
     let fixture = try #require(env["NODUS_TEST_FIXTURE"])
@@ -327,7 +420,7 @@ func readsHelmAndGitOpsThroughBundledHelper() async throws {
     defer { try? FileManager.default.removeItem(at: folder) }
     let server = Process()
     server.executableURL = URL(fileURLWithPath: fixture)
-    server.arguments = ["--listen=127.0.0.1:0", "--out-dir", folder.path, "--helm-scenarios", "--gitops-scenarios"]
+    server.arguments = ["--listen=127.0.0.1:0", "--out-dir", folder.path] + scenarios
     server.standardOutput = FileHandle.nullDevice
     server.standardError = FileHandle.nullDevice
     try server.run()
@@ -349,50 +442,7 @@ func readsHelmAndGitOpsThroughBundledHelper() async throws {
     try await waitFor { !session.loading }
     #expect(session.error == nil)
 
-    // Helm list and history scoped to "apps".
-    session.selectResource(.helm)
-    try await waitFor { !session.loading }
-    #expect(session.error == nil)
-    #expect(session.resource == .helm)
-    #expect(session.namespace == "apps")
-    let gateway = try #require(session.helm.first { $0.name == "gateway" && $0.namespace == "apps" })
-    #expect(gateway.revision == 4 && gateway.chart == "edge-proxy" && gateway.status == "deployed")
-    session.selection = gateway.uid
-    #expect(session.selectedHelm == gateway)
-    #expect(session.selectedReference == nil)
-    let history = try await session.helmHistory(for: gateway)
-    #expect(history.count == 4)
-    #expect(history.first?.uid == gateway.uid)
-    #expect(history.map(\.revision) == [4, 3, 2, 1])
-
-    // All-namespaces Helm includes kube-system metrics.
-    session.selectNamespace("")
-    try await waitFor { !session.loading }
-    #expect(session.error == nil)
-    #expect(session.helm.contains { $0.name == "metrics" && $0.namespace == "kube-system" })
-
-    // GitOps across Argo CD and Flux.
-    session.selectResource(.gitOps)
-    try await waitFor { !session.loading }
-    #expect(session.error == nil)
-    #expect(session.resource == .gitOps)
-    let result = try #require(session.gitOps)
-    #expect(!result.installed.isEmpty)
-    #expect(result.items.contains { $0.name == "payments-api" && $0.provider == "Argo CD" })
-    session.gitOpsProvider = "Argo CD"
-    #expect(!session.filteredGitOps.isEmpty)
-    #expect(session.filteredGitOps.allSatisfy { $0.provider == "Argo CD" })
-    let argoApp = try #require(session.filteredGitOps.first { $0.name == "payments-api" })
-    session.selection = argoApp.uid
-    #expect(session.selectedGitOps == argoApp)
-    #expect(session.selectedReference == nil)
-    session.gitOpsProvider = "Flux"
-    #expect(session.selectedGitOps == nil)
-
-    session.disconnect()
-    #expect(session.resource == .pods && session.helm.isEmpty && session.helmSkipped == 0)
-    #expect(session.gitOps == nil && session.gitOpsProvider.isEmpty)
-    #expect(session.selectedHelm == nil && session.selectedGitOps == nil)
+    try await check(session)
 }
 
 @MainActor

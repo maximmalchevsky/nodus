@@ -3,6 +3,7 @@ import SwiftUI
 
 enum ResourceGroup: String, CaseIterable, Identifiable, Sendable {
     case cluster
+    case monitoring
     case workloads
     case delivery
     case network
@@ -14,6 +15,7 @@ enum ResourceGroup: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .cluster: return localized("groupCluster")
+        case .monitoring: return localized("groupMonitoring")
         case .workloads: return localized("groupWorkloads")
         case .delivery: return localized("groupDelivery")
         case .network: return localized("groupNetwork")
@@ -25,6 +27,7 @@ enum ResourceGroup: String, CaseIterable, Identifiable, Sendable {
     var kinds: [ResourceKind] {
         switch self {
         case .cluster: return [.nodes, .namespaceList, .events]
+        case .monitoring: return [.health, .incidents, .certificates]
         case .workloads: return [.pods, .deployments, .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs]
         case .delivery: return [.helm, .gitOps]
         case .network: return [.services, .ingresses, .networkPolicies]
@@ -39,6 +42,9 @@ extension ResourceKind {
         switch self {
         case .pods: return localized("pods")
         case .deployments: return localized("deployments")
+        case .health: return localized("monitoringHealth")
+        case .incidents: return localized("monitoringIncidents")
+        case .certificates: return localized("monitoringCertificates")
         case .helm: return "Helm"
         case .gitOps: return "GitOps"
         case .services: return localized("services")
@@ -63,6 +69,9 @@ extension ResourceKind {
         switch self {
         case .pods: return "Pod"
         case .deployments: return "Deployment"
+        case .health: return "Health"
+        case .incidents: return "Incident"
+        case .certificates: return "Certificate"
         case .helm: return "Helm"
         case .gitOps: return "GitOps"
         case .services: return "Service"
@@ -91,6 +100,9 @@ extension ResourceKind {
         switch self {
         case .pods: return "shippingbox"
         case .deployments: return "square.3.layers.3d"
+        case .health: return "heart.text.square"
+        case .incidents: return "exclamationmark.triangle"
+        case .certificates: return "lock.shield"
         case .helm: return "archivebox"
         case .gitOps: return "arrow.triangle.branch"
         case .services: return "network"
@@ -113,6 +125,9 @@ extension ResourceKind {
 
     var searchPrompt: String {
         switch self {
+        case .health: return localized("findHealth")
+        case .incidents: return localized("findIncidents")
+        case .certificates: return localized("findCertificates")
         case .helm: return localized("findHelm")
         case .gitOps: return localized("findGitOps")
         default: return isNamespaced ? localized("find") : localized("findNodes")
@@ -123,6 +138,9 @@ extension ResourceKind {
         switch self {
         case .pods: return localized("empty")
         case .deployments: return localized("emptyDeployments")
+        case .health: return localized("healthNoIssues")
+        case .incidents: return localized("emptyIncidents")
+        case .certificates: return localized("emptyCertificates")
         case .helm: return localized("emptyHelm")
         case .gitOps: return localized("emptyGitOps")
         case .services: return localized("emptyServices")
@@ -137,6 +155,9 @@ extension ResourceKind {
         switch self {
         case .pods: return localized("loadFailed")
         case .deployments: return localized("loadFailedDeployments")
+        case .health: return localized("loadFailedHealth")
+        case .incidents: return localized("loadFailedIncidents")
+        case .certificates: return localized("loadFailedCertificates")
         case .helm: return localized("loadFailedHelm")
         case .gitOps: return localized("loadFailedGitOps")
         case .services: return localized("loadFailedServices")
@@ -148,7 +169,7 @@ extension ResourceKind {
     }
 
     var isNamespaced: Bool {
-        self != .nodes && self != .namespaceList && self != .persistentVolumes
+        self != .nodes && self != .namespaceList && self != .persistentVolumes && self != .health
     }
 }
 

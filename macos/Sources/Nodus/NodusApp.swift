@@ -81,7 +81,11 @@ private struct WorkspaceCommands: Commands {
         CommandGroup(after: .toolbar) {
             Button(localized("refresh")) { session?.refresh() }
                 .keyboardShortcut("r")
-                .disabled(session?.context == nil || session?.loading == true)
+                .disabled(
+                    session?.context == nil
+                        || session?.loading == true
+                        || (session?.resource == .certificates && session?.namespace.isEmpty == true)
+                )
             Button(localized("find")) { session?.searchPresented = true }
                 .keyboardShortcut("f")
                 .disabled(session?.context == nil)
@@ -204,11 +208,7 @@ private struct Workspace: View {
         } detail: {
             ResourceList(session: session)
                 .navigationTitle(session.resource.title)
-                .navigationSubtitle(
-                    session.resource.isNamespaced
-                        ? (session.namespace.isEmpty ? localized("all") : session.namespace)
-                        : localized("clusterScoped")
-                )
+                .navigationSubtitle(navigationSubtitle)
                 .searchable(
                     text: $model.search,
                     isPresented: $model.searchPresented,
@@ -225,7 +225,9 @@ private struct Workspace: View {
                     ToolbarItemGroup {
                         Button(action: session.refresh) {
                             Label(localized("refresh"), systemImage: "arrow.clockwise")
-                        }.help(localized("refresh")).disabled(session.loading)
+                        }
+                        .help(localized("refresh"))
+                        .disabled(session.loading || (session.resource == .certificates && session.namespace.isEmpty))
                         Button { session.inspector.toggle() } label: {
                             Label(localized("inspector"), systemImage: "sidebar.right")
                         }.help(localized("inspector")).disabled(!hasSelectedResource)
@@ -234,10 +236,22 @@ private struct Workspace: View {
         }
     }
 
+    private var navigationSubtitle: String {
+        if session.resource == .certificates && session.namespace.isEmpty {
+            return localized("certSelectNamespaceShort")
+        }
+        return session.resource.isNamespaced
+            ? (session.namespace.isEmpty ? localized("all") : session.namespace)
+            : localized("clusterScoped")
+    }
+
     private var hasSelectedResource: Bool {
         switch session.resource {
         case .pods: return session.selected != nil
         case .deployments: return session.selectedDeployment != nil
+        case .health: return session.selectedHealthIssue != nil || session.selectedHealthRestart != nil
+        case .incidents: return session.selectedIncident != nil
+        case .certificates: return session.selectedCertificate != nil
         case .helm: return session.selectedHelm != nil
         case .gitOps: return session.selectedGitOps != nil
         case .services: return session.selectedService != nil
@@ -256,6 +270,9 @@ private struct ResourceList: View {
         switch session.resource {
         case .pods: return session.filtered.count
         case .deployments: return session.filteredDeployments.count
+        case .health: return session.filteredHealthIssues.count + session.filteredHealthRestarts.count
+        case .incidents: return session.filteredIncidents.count
+        case .certificates: return session.filteredCertificates.count
         case .helm: return session.filteredHelm.count
         case .gitOps: return session.filteredGitOps.count
         case .services: return session.filteredServices.count
@@ -271,6 +288,11 @@ private struct ResourceList: View {
         switch session.resource {
         case .pods: return session.filtered.contains { $0.uid == selectedID }
         case .deployments: return session.filteredDeployments.contains { $0.uid == selectedID }
+        case .health:
+            return session.filteredHealthIssues.contains { $0.id == selectedID }
+                || session.filteredHealthRestarts.contains { $0.id == selectedID }
+        case .incidents: return session.filteredIncidents.contains { $0.id == selectedID }
+        case .certificates: return session.filteredCertificates.contains { $0.id == selectedID }
         case .helm: return session.filteredHelm.contains { $0.uid == selectedID }
         case .gitOps: return session.filteredGitOps.contains { $0.uid == selectedID }
         case .services: return session.filteredServices.contains { $0.uid == selectedID }
@@ -309,14 +331,25 @@ private struct ResourceList: View {
                 Divider()
             }
             Group {
-                if let error = session.error {
+                if session.resource == .certificates && session.namespace.isEmpty {
+                    CertificatesContentView(session: session)
+                } else if let error = session.error {
                     ResourceLoadErrorView(
                         title: session.resource.loadFailedTitle,
                         error: error,
+                        messageOverride: (session.resource == .certificates && error == .notFound)
+                            ? localized("certAPIUnavailable")
+                            : nil,
                         endpoint: session.context.flatMap { safeEndpoint(from: $0.server) },
                         loading: session.loading,
                         onRetry: session.refresh
                     )
+                } else if session.resource == .health {
+                    HealthContentView(session: session)
+                } else if session.resource == .incidents {
+                    IncidentsContentView(session: session)
+                } else if session.resource == .certificates {
+                    CertificatesContentView(session: session)
                 } else if count == 0 {
                     if session.loading {
                         ProgressView()
@@ -404,7 +437,14 @@ private struct ResourceList: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             HStack(spacing: 10) {
-                if hasLoaded {
+                if session.resource == .certificates && session.namespace.isEmpty {
+                    Text(session.resource.title)
+                        .foregroundStyle(.secondary)
+                } else if hasLoaded && session.resource == .health {
+                    Text("\(session.resource.title)  \(session.filteredHealthIssues.count) · \(session.filteredHealthRestarts.count)")
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                } else if hasLoaded {
                     Text("\(session.resource.title)  \(count)")
                         .monospacedDigit()
                         .foregroundStyle(.primary)
@@ -477,6 +517,7 @@ private struct ResourceList: View {
 private struct ResourceLoadErrorView: View {
     let title: String
     let error: BridgeError
+    var messageOverride: String? = nil
     let endpoint: String?
     let loading: Bool
     let onRetry: () -> Void
@@ -498,7 +539,7 @@ private struct ResourceLoadErrorView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Text(localized(error.rawValue))
+            Text(messageOverride ?? localized(error.rawValue))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

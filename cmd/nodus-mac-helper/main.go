@@ -237,6 +237,14 @@ func handleRequest(ctx context.Context, raw []byte) any {
 		return runHelmHistory(ctx, parsed, req)
 	case "gitOps":
 		return runGitOps(ctx, parsed, req)
+	case "health":
+		return runHealth(ctx, parsed, req)
+	case "incidents":
+		return runIncidents(ctx, parsed, req)
+	case "certificates":
+		return runCertificates(ctx, parsed, req)
+	case "metrics":
+		return runMetrics(ctx, parsed, req)
 	default:
 		if resp, ok := handleCatalog(ctx, parsed, req); ok {
 			return resp
@@ -257,7 +265,7 @@ func decodeRequest(raw []byte) (Request, string) {
 		return Request{}, errInvalidRequest
 	}
 	switch req.Action {
-	case "contexts", "namespaces", "nodes", "deployments", "services", "ingresses", "events", "resourceYAML", "resourceEvents", "pods", "logs", "previousLogs", "podDiagnostics", "helm", "helmHistory", "gitOps":
+	case "contexts", "namespaces", "nodes", "deployments", "services", "ingresses", "events", "resourceYAML", "resourceEvents", "pods", "logs", "previousLogs", "podDiagnostics", "helm", "helmHistory", "gitOps", "health", "incidents", "certificates", "metrics":
 		return req, ""
 	default:
 		if isCatalogAction(req.Action) {
@@ -1034,7 +1042,10 @@ func classifyError(err error) string {
 		switch apiErr.Code {
 		case security.ErrCodeInvalidRequest:
 			return errInvalidRequest
-		case security.ErrCodeNotFound:
+		case security.ErrCodeNotFound,
+			security.ErrorCode("CERTIFICATE_API_UNAVAILABLE"),
+			security.ErrorCode("METRICS_API_MISSING"),
+			security.ErrorCode("METRICS_SAMPLE_MISSING"):
 			return errNotFound
 		case security.ErrCodeUnauthorized:
 			return errUnauthorized

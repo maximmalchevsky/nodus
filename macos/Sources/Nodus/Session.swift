@@ -21,6 +21,7 @@ enum ResourceKind: String, CaseIterable, Sendable {
     case namespaceList, replicaSets, statefulSets, daemonSets, jobs, cronJobs
     case networkPolicies, configMaps, secrets, persistentVolumeClaims, persistentVolumes
     case helm, gitOps
+    case health, incidents, certificates
 }
 
 struct ResourceReference: Hashable, Sendable {
@@ -69,6 +70,9 @@ final class Session {
     private(set) var helm: [HelmRelease] = []
     private(set) var helmSkipped = 0
     private(set) var gitOps: GitOpsResult?
+    private(set) var health: HealthSummary?
+    private(set) var incidents: IncidentSnapshot?
+    private(set) var certificates: CertificateCalendar?
     private(set) var truncated = false
     private(set) var namespaces: [String] = []
     private(set) var namespacesLoading = false
@@ -128,6 +132,22 @@ final class Session {
         let byProvider = gitOpsProvider.isEmpty ? all : all.filter { $0.provider == gitOpsProvider }
         return search.isEmpty ? byProvider : byProvider.filter { $0.matches(search) }
     }
+    var filteredHealthIssues: [HealthIssue] {
+        let all = health?.issues ?? []
+        return search.isEmpty ? all : all.filter { $0.matches(search) }
+    }
+    var filteredHealthRestarts: [HealthRestart] {
+        let all = health?.restarts ?? []
+        return search.isEmpty ? all : all.filter { $0.matches(search) }
+    }
+    var filteredIncidents: [IncidentGroup] {
+        let all = incidents?.groups ?? []
+        return search.isEmpty ? all : all.filter { $0.matches(search) }
+    }
+    var filteredCertificates: [CalendarCertificate] {
+        let all = certificates?.certificates ?? []
+        return search.isEmpty ? all : all.filter { $0.matches(search) }
+    }
     var selected: Pod? {
         guard resource == .pods, let selection else { return nil }
         return filtered.first { $0.uid == selection }
@@ -164,6 +184,22 @@ final class Session {
         guard resource == .gitOps, let selection else { return nil }
         return filteredGitOps.first { $0.uid == selection }
     }
+    var selectedHealthIssue: HealthIssue? {
+        guard resource == .health, let selection else { return nil }
+        return filteredHealthIssues.first { $0.id == selection }
+    }
+    var selectedHealthRestart: HealthRestart? {
+        guard resource == .health, let selection else { return nil }
+        return filteredHealthRestarts.first { $0.id == selection }
+    }
+    var selectedIncident: IncidentGroup? {
+        guard resource == .incidents, let selection else { return nil }
+        return filteredIncidents.first { $0.id == selection }
+    }
+    var selectedCertificate: CalendarCertificate? {
+        guard resource == .certificates, let selection else { return nil }
+        return filteredCertificates.first { $0.id == selection }
+    }
     var selectedReference: ResourceReference? {
         let key = Self.descriptorKey(for: resource)
         let clusterScoped = Self.isClusterScoped(resource)
@@ -194,7 +230,7 @@ final class Session {
                 namespace: clusterScoped ? "" : item.namespace,
                 uid: item.uid
             )
-        case .helm, .gitOps:
+        case .helm, .gitOps, .health, .incidents, .certificates:
             return nil
         }
     }
@@ -450,6 +486,16 @@ final class Session {
         return response
     }
 
+    func metrics(for reference: ResourceReference) async throws -> ResourceMetrics {
+        guard resource == .pods || resource == .nodes,
+              reference.resource == Self.descriptorKey(for: resource) else {
+            throw BridgeError.changed
+        }
+        let response = try await fetchResourceDetail(for: reference, action: .metrics)
+        guard let metrics = response.metrics else { throw BridgeError.helper }
+        return metrics
+    }
+
     private func fetchResourceDetail(
         for reference: ResourceReference,
         action: Request.Action
@@ -497,6 +543,9 @@ final class Session {
         case items(ResourceKind, [CatalogItem], truncated: Bool)
         case helm([HelmRelease], skipped: Int)
         case gitOps(GitOpsResult)
+        case health(HealthSummary)
+        case incidents(IncidentSnapshot)
+        case certificates(CertificateCalendar)
     }
 
     private func loadResource(retryDelays: [Duration]) {
@@ -505,7 +554,16 @@ final class Session {
         resourceRequestID &+= 1
         let token = resourceRequestID
         let targetResource = resource
-        let currentNamespace = namespace
+        let currentNamespace = namespace.trimmingCharacters(in: .whitespacesAndNewlines)
+        if targetResource == .certificates && currentNamespace.isEmpty {
+            clearResourceItems()
+            selection = nil
+            updatedAt = nil
+            truncated = false
+            error = nil
+            loading = false
+            return
+        }
         loading = true
         error = nil
         let query = Self.makeRequest(
@@ -521,9 +579,10 @@ final class Session {
                 do {
                     try Task.checkCancellation()
                     let result = try await transport(query)
-                    let payload = try Self.decodePayload(result, for: targetResource)
+                    let payload = try Self.decodePayload(result, for: targetResource, scopedNamespace: currentNamespace)
                     guard let self, !Task.isCancelled, self.resourceRequestID == token,
-                          self.resource == targetResource else { return }
+                          self.resource == targetResource,
+                          Self.isClusterScoped(targetResource) || self.namespace.trimmingCharacters(in: .whitespacesAndNewlines) == currentNamespace else { return }
                     self.applyPayload(payload, scopedNamespace: currentNamespace)
                     if !self.hasSelectedItem { self.selection = nil }
                     self.updatedAt = Date()
@@ -608,6 +667,22 @@ final class Session {
             gitOps = result
             truncated = false
             recordDerivedNamespaces(result.items.map(\.namespace), for: .gitOps, scopedNamespace: scopedNamespace)
+        case .health(let summary):
+            health = summary
+            truncated = false
+            recordDerivedNamespaces(
+                summary.issues.map(\.namespace) + summary.restarts.map(\.namespace),
+                for: .health,
+                scopedNamespace: ""
+            )
+        case .incidents(let snapshot):
+            incidents = snapshot
+            truncated = false
+            recordDerivedNamespaces(snapshot.groups.map(\.namespace), for: .incidents, scopedNamespace: scopedNamespace)
+        case .certificates(let calendar):
+            certificates = calendar
+            truncated = false
+            recordDerivedNamespaces(calendar.certificates.map(\.namespace), for: .certificates, scopedNamespace: scopedNamespace)
         }
     }
 
@@ -622,6 +697,9 @@ final class Session {
         helm = []
         helmSkipped = 0
         gitOps = nil
+        health = nil
+        incidents = nil
+        certificates = nil
     }
 
     private var hasSelectedItem: Bool {
@@ -634,6 +712,10 @@ final class Session {
             || selectedItem != nil
             || selectedHelm != nil
             || selectedGitOps != nil
+            || selectedHealthIssue != nil
+            || selectedHealthRestart != nil
+            || selectedIncident != nil
+            || selectedCertificate != nil
     }
 
     private func recordDerivedNamespaces(_ raw: [String], for kind: ResourceKind, scopedNamespace: String) {
@@ -655,17 +737,20 @@ final class Session {
         case events
         case helm
         case gitOps
+        case health
+        case incidents
+        case certificates
         case catalog(Request.Action)
     }
 
     private static func isClusterScoped(_ kind: ResourceKind) -> Bool {
         switch kind {
-        case .nodes, .namespaceList, .persistentVolumes:
+        case .nodes, .namespaceList, .persistentVolumes, .health:
             return true
         case .pods, .deployments, .services, .ingresses, .events,
              .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs,
              .networkPolicies, .configMaps, .secrets, .persistentVolumeClaims,
-             .helm, .gitOps:
+             .helm, .gitOps, .incidents, .certificates:
             return false
         }
     }
@@ -691,6 +776,9 @@ final class Session {
         case .persistentVolumes: return "persistentvolumes"
         case .helm: return "helm"
         case .gitOps: return "gitOps"
+        case .health: return "health"
+        case .incidents: return "incidents"
+        case .certificates: return "certificates"
         }
     }
 
@@ -704,6 +792,9 @@ final class Session {
         case .events: return .events
         case .helm: return .helm
         case .gitOps: return .gitOps
+        case .health: return .health
+        case .incidents: return .incidents
+        case .certificates: return .certificates
         case .namespaceList: return .catalog(.namespaceList)
         case .replicaSets: return .catalog(.replicaSets)
         case .statefulSets: return .catalog(.statefulSets)
@@ -742,6 +833,12 @@ final class Session {
             return Request(action: .helm, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
         case .gitOps:
             return Request(action: .gitOps, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
+        case .health:
+            return Request(action: .health, kubeconfig: kubeconfig, context: context)
+        case .incidents:
+            return Request(action: .incidents, kubeconfig: kubeconfig, context: context, namespace: optionalNamespace)
+        case .certificates:
+            return Request(action: .certificates, kubeconfig: kubeconfig, context: context, namespace: namespace)
         case .catalog(let action):
             return Request(
                 action: action,
@@ -752,7 +849,11 @@ final class Session {
         }
     }
 
-    private static func decodePayload(_ response: Response, for kind: ResourceKind) throws -> ResourcePayload {
+    private static func decodePayload(
+        _ response: Response,
+        for kind: ResourceKind,
+        scopedNamespace: String
+    ) throws -> ResourcePayload {
         switch route(for: kind) {
         case .pods:
             guard let list = response.pods else { throw BridgeError.helper }
@@ -778,6 +879,27 @@ final class Session {
         case .gitOps:
             guard let result = response.gitOps else { throw BridgeError.helper }
             return .gitOps(result)
+        case .health:
+            guard let summary = response.health else { throw BridgeError.helper }
+            return .health(summary)
+        case .incidents:
+            guard let snapshot = response.incidents else { throw BridgeError.helper }
+            if scopedNamespace.isEmpty {
+                guard snapshot.namespace == "*" || snapshot.namespace.isEmpty else { throw BridgeError.helper }
+            } else {
+                guard snapshot.namespace == scopedNamespace,
+                      snapshot.groups.allSatisfy({ $0.namespace == scopedNamespace }) else {
+                    throw BridgeError.helper
+                }
+            }
+            return .incidents(snapshot)
+        case .certificates:
+            guard let calendar = response.certificates,
+                  !scopedNamespace.isEmpty,
+                  calendar.certificates.allSatisfy({ $0.namespace == scopedNamespace }) else {
+                throw BridgeError.helper
+            }
+            return .certificates(calendar)
         case .catalog:
             guard let list = response.items else { throw BridgeError.helper }
             return .items(kind, list, truncated: response.truncated == true)

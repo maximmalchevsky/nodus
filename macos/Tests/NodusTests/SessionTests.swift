@@ -645,7 +645,7 @@ func manualNamespaceEntryRemainsAvailableAfterDiscovery() async throws {
         .pods, .nodes, .deployments, .services, .ingresses, .events,
         .namespaceList, .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs,
         .networkPolicies, .configMaps, .secrets, .persistentVolumeClaims, .persistentVolumes,
-        .helm, .gitOps
+        .helm, .gitOps, .health, .incidents, .certificates
     ])
 }
 

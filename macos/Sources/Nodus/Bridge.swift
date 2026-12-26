@@ -187,8 +187,9 @@ struct Request: Encodable, Sendable {
         case contexts, pods, nodes, deployments, services, ingresses, events
         case namespaceList, replicaSets, statefulSets, daemonSets, jobs, cronJobs
         case networkPolicies, configMaps, secrets, persistentVolumeClaims, persistentVolumes
-        case resourceYAML, resourceEvents, podDiagnostics
+        case resourceYAML, resourceEvents, podDiagnostics, metrics
         case helm, helmHistory, gitOps
+        case health, incidents, certificates
         case namespaces, logs, previousLogs
     }
     let action: Action
@@ -214,6 +215,10 @@ struct Response: Decodable, Sendable {
     var helm: [HelmRelease]?
     var skipped: Int?
     var gitOps: GitOpsResult?
+    var health: HealthSummary?
+    var incidents: IncidentSnapshot?
+    var certificates: CertificateCalendar?
+    var metrics: ResourceMetrics?
     var namespaces: [String]?
     var diagnostics: PodDiagnostics?
     var yaml: String?

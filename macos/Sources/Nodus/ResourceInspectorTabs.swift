@@ -4,6 +4,7 @@ import SwiftUI
 enum InspectorTab: String, Hashable, Sendable {
     case overview
     case logs
+    case metrics
     case yaml
     case events
 
@@ -11,6 +12,7 @@ enum InspectorTab: String, Hashable, Sendable {
         switch self {
         case .overview: return localized("overview")
         case .logs: return localized("logs")
+        case .metrics: return localized("metrics")
         case .yaml: return localized("yaml")
         case .events: return localized("events")
         }
@@ -35,7 +37,9 @@ struct ResourceInspectorShell: View {
     private var availableTabs: [InspectorTab] {
         switch session.resource {
         case .pods:
-            return [.overview, .logs, .yaml, .events]
+            return [.overview, .logs, .metrics, .yaml, .events]
+        case .nodes:
+            return [.overview, .metrics, .yaml, .events]
         case .events:
             return [.overview, .yaml]
         default:
@@ -68,6 +72,27 @@ struct ResourceInspectorShell: View {
             if let item = session.selectedGitOps {
                 GitOpsInspector(item: item)
                     .id(item.uid)
+            }
+        } else if session.resource == .health {
+            if let issue = session.selectedHealthIssue {
+                HealthIssueInspector(issue: issue)
+                    .id(issue.id)
+            } else if let restart = session.selectedHealthRestart {
+                HealthRestartInspector(restart: restart)
+                    .id(restart.id)
+            }
+        } else if session.resource == .incidents {
+            if let group = session.selectedIncident {
+                IncidentInspector(group: group)
+                    .id(group.id)
+            }
+        } else if session.resource == .certificates {
+            if let certificate = session.selectedCertificate {
+                CertificateInspector(
+                    certificate: certificate,
+                    ingressStatus: session.certificates?.ingressStatus ?? "complete"
+                )
+                .id(certificate.id)
             }
         } else {
             standardInspectorBody
@@ -113,6 +138,15 @@ struct ResourceInspectorShell: View {
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .id(pod.uid)
+                    } else {
+                        missingReferenceView
+                    }
+                case .metrics:
+                    if (session.resource == .pods || session.resource == .nodes),
+                       let reference = session.selectedReference,
+                       !reference.uid.isEmpty {
+                        ResourceMetricsView(session: session, reference: reference)
+                            .id(key)
                     } else {
                         missingReferenceView
                     }
