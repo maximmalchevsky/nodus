@@ -22,7 +22,7 @@ enum ResourceKind: String, CaseIterable, Sendable {
     case networkPolicies, configMaps, secrets, persistentVolumeClaims, persistentVolumes
     case helm, gitOps
     case health, incidents, certificates
-    case discovery
+    case discovery, topology
 }
 
 struct ResourceReference: Hashable, Sendable {
@@ -75,6 +75,7 @@ final class Session {
     private(set) var incidents: IncidentSnapshot?
     private(set) var certificates: CertificateCalendar?
     private(set) var discovery: DiscoveryResult?
+    private(set) var topology: TopologyGraph?
     private(set) var truncated = false
     private(set) var namespaces: [String] = []
     private(set) var namespacesLoading = false
@@ -154,6 +155,10 @@ final class Session {
         let all = discovery?.resources ?? []
         return search.isEmpty ? all : all.filter { $0.matches(search) }
     }
+    var filteredTopologyNodes: [TopologyNode] {
+        let all = topology?.nodes ?? []
+        return search.isEmpty ? all : all.filter { $0.matches(search) }
+    }
     var selected: Pod? {
         guard resource == .pods, let selection else { return nil }
         return filtered.first { $0.uid == selection }
@@ -210,6 +215,10 @@ final class Session {
         guard resource == .discovery, let selection else { return nil }
         return filteredDiscovery.first { $0.id == selection }
     }
+    var selectedTopologyNode: TopologyNode? {
+        guard resource == .topology, let selection else { return nil }
+        return topology?.nodes.first { $0.uid == selection }
+    }
     var selectedReference: ResourceReference? {
         let key = Self.descriptorKey(for: resource)
         let clusterScoped = Self.isClusterScoped(resource)
@@ -240,7 +249,7 @@ final class Session {
                 namespace: clusterScoped ? "" : item.namespace,
                 uid: item.uid
             )
-        case .helm, .gitOps, .health, .incidents, .certificates, .discovery:
+        case .helm, .gitOps, .health, .incidents, .certificates, .discovery, .topology:
             return nil
         }
     }
@@ -634,6 +643,7 @@ final class Session {
         case incidents(IncidentSnapshot)
         case certificates(CertificateCalendar)
         case discovery(DiscoveryResult)
+        case topology(TopologyGraph)
     }
 
     private func loadResource(retryDelays: [Duration]) {
@@ -643,7 +653,7 @@ final class Session {
         let token = resourceRequestID
         let targetResource = resource
         let currentNamespace = namespace.trimmingCharacters(in: .whitespacesAndNewlines)
-        if targetResource == .certificates && currentNamespace.isEmpty {
+        if (targetResource == .certificates || targetResource == .topology) && currentNamespace.isEmpty {
             clearResourceItems()
             selection = nil
             updatedAt = nil
@@ -774,6 +784,9 @@ final class Session {
         case .discovery(let result):
             discovery = result
             truncated = false
+        case .topology(let graph):
+            topology = graph
+            truncated = graph.truncated
         }
     }
 
@@ -792,6 +805,7 @@ final class Session {
         incidents = nil
         certificates = nil
         discovery = nil
+        topology = nil
     }
 
     private var hasSelectedItem: Bool {
@@ -809,6 +823,7 @@ final class Session {
             || selectedIncident != nil
             || selectedCertificate != nil
             || selectedDiscovery != nil
+            || selectedTopologyNode != nil
     }
 
     private func recordDerivedNamespaces(_ raw: [String], for kind: ResourceKind, scopedNamespace: String) {
@@ -834,6 +849,7 @@ final class Session {
         case incidents
         case certificates
         case discovery
+        case topology
         case catalog(Request.Action)
     }
 
@@ -844,7 +860,7 @@ final class Session {
         case .pods, .deployments, .services, .ingresses, .events,
              .replicaSets, .statefulSets, .daemonSets, .jobs, .cronJobs,
              .networkPolicies, .configMaps, .secrets, .persistentVolumeClaims,
-             .helm, .gitOps, .incidents, .certificates:
+             .helm, .gitOps, .incidents, .certificates, .topology:
             return false
         }
     }
@@ -874,6 +890,7 @@ final class Session {
         case .incidents: return "incidents"
         case .certificates: return "certificates"
         case .discovery: return "discovery"
+        case .topology: return "topology"
         }
     }
 
@@ -891,6 +908,7 @@ final class Session {
         case .incidents: return .incidents
         case .certificates: return .certificates
         case .discovery: return .discovery
+        case .topology: return .topology
         case .namespaceList: return .catalog(.namespaceList)
         case .replicaSets: return .catalog(.replicaSets)
         case .statefulSets: return .catalog(.statefulSets)
@@ -937,6 +955,8 @@ final class Session {
             return Request(action: .certificates, kubeconfig: kubeconfig, context: context, namespace: namespace)
         case .discovery:
             return Request(action: .discovery, kubeconfig: kubeconfig, context: context)
+        case .topology:
+            return Request(action: .topology, kubeconfig: kubeconfig, context: context, namespace: namespace)
         case .catalog(let action):
             return Request(
                 action: action,
@@ -1001,6 +1021,24 @@ final class Session {
         case .discovery:
             guard let result = response.discovery else { throw BridgeError.helper }
             return .discovery(result)
+        case .topology:
+            guard let graph = response.topology,
+                  !scopedNamespace.isEmpty,
+                  graph.namespace == scopedNamespace else {
+                throw BridgeError.helper
+            }
+            var nodeIDs = Set<String>()
+            for node in graph.nodes {
+                guard !node.uid.isEmpty, nodeIDs.insert(node.uid).inserted else {
+                    throw BridgeError.helper
+                }
+            }
+            for edge in graph.edges {
+                guard nodeIDs.contains(edge.from), nodeIDs.contains(edge.to) else {
+                    throw BridgeError.helper
+                }
+            }
+            return .topology(graph)
         case .catalog:
             guard let list = response.items else { throw BridgeError.helper }
             return .items(kind, list, truncated: response.truncated == true)

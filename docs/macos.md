@@ -55,6 +55,20 @@ For a restarting Pod, inspect the container and init container states, last term
 
 The native client keeps release values and manifests hidden. Use the [web console](web-features.md#helm) for revision comparisons and cluster actions.
 
+## Monitoring and discovery
+
+These features are available in the 0.4.0 source build. The 0.2.1 download predates them.
+
+| To investigate | Where to start |
+|---|---|
+| Repeated restarts | Open **Monitoring → Health** for cluster-wide issues and restart counts. In **Incidents**, select a group to inspect the affected objects, scheduling details and recent events. |
+| CPU and memory | Select a Pod or Node and open **Metrics** in the inspector. Each refresh reads a sample from the Kubernetes Metrics API. Missing values appear as a dash. |
+| Certificate expiry | Choose a namespace in **Certificates**. The dates come from cert-manager. An Ingress link indicates a shared TLS Secret reference. Nodus does not probe the live site. |
+| Custom resources | Search **Cluster → API Catalog** by kind or group. Choose **Browse** to list object metadata. Open the schema tab to see versions and required fields. Listing instances and reading the CRD require separate permissions. |
+| Resource relationships | Choose a namespace in **Cluster → Topology**. Select a row and open the inspector with `⌥⌘I`. Follow links between Ingress, Service and Pod or between Deployment, ReplicaSet and Pod. |
+
+Topology uses owner references and Ingress backends. A Service links to a Pod only when an EndpointSlice identifies both. Readiness reflects the endpoint condition. If a source is unavailable, the view can omit links even when traffic is flowing.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |

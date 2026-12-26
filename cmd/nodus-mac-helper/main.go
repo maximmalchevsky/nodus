@@ -245,6 +245,8 @@ func handleRequest(ctx context.Context, raw []byte) any {
 		return runCertificates(ctx, parsed, req)
 	case "metrics":
 		return runMetrics(ctx, parsed, req)
+	case "topology":
+		return runTopology(ctx, parsed, req)
 	case "discovery", "customResources", "customSchema":
 		return handleDiscovery(ctx, parsed, req)
 	default:
@@ -267,7 +269,9 @@ func decodeRequest(raw []byte) (Request, string) {
 		return Request{}, errInvalidRequest
 	}
 	switch req.Action {
-	case "contexts", "namespaces", "nodes", "deployments", "services", "ingresses", "events", "resourceYAML", "resourceEvents", "pods", "logs", "previousLogs", "podDiagnostics", "helm", "helmHistory", "gitOps", "health", "incidents", "certificates", "metrics":
+	case "contexts", "namespaces", "nodes", "deployments", "services", "ingresses", "events",
+		"resourceYAML", "resourceEvents", "pods", "logs", "previousLogs", "podDiagnostics",
+		"helm", "helmHistory", "gitOps", "health", "incidents", "certificates", "metrics", "topology":
 		return req, ""
 	case "discovery", "customResources", "customSchema":
 		if !validDiscoveryRequest(req) {

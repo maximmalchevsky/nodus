@@ -84,7 +84,7 @@ private struct WorkspaceCommands: Commands {
                 .disabled(
                     session?.context == nil
                         || session?.loading == true
-                        || (session?.resource == .certificates && session?.namespace.isEmpty == true)
+                        || ((session?.resource == .certificates || session?.resource == .topology) && session?.namespace.isEmpty == true)
                 )
             Button(localized("find")) { session?.searchPresented = true }
                 .keyboardShortcut("f")
@@ -273,7 +273,7 @@ private struct Workspace: View {
                             Label(localized("refresh"), systemImage: "arrow.clockwise")
                         }
                         .help(localized("refresh"))
-                        .disabled(session.loading || (session.resource == .certificates && session.namespace.isEmpty))
+                        .disabled(session.loading || ((session.resource == .certificates || session.resource == .topology) && session.namespace.isEmpty))
                         Button { session.inspector.toggle() } label: {
                             Label(localized("inspector"), systemImage: "sidebar.right")
                         }.help(localized("inspector")).disabled(!hasSelectedResource)
@@ -283,7 +283,7 @@ private struct Workspace: View {
     }
 
     private var navigationSubtitle: String {
-        if session.resource == .certificates && session.namespace.isEmpty {
+        if (session.resource == .certificates || session.resource == .topology) && session.namespace.isEmpty {
             return localized("certSelectNamespaceShort")
         }
         return session.resource.isNamespaced
@@ -299,6 +299,7 @@ private struct Workspace: View {
         case .incidents: return session.selectedIncident != nil
         case .certificates: return session.selectedCertificate != nil
         case .discovery: return session.selectedDiscovery != nil
+        case .topology: return session.selectedTopologyNode != nil
         case .helm: return session.selectedHelm != nil
         case .gitOps: return session.selectedGitOps != nil
         case .services: return session.selectedService != nil
@@ -322,6 +323,7 @@ private struct ResourceList: View {
         case .incidents: return session.filteredIncidents.count
         case .certificates: return session.filteredCertificates.count
         case .discovery: return session.filteredDiscovery.count
+        case .topology: return session.filteredTopologyNodes.count
         case .helm: return session.filteredHelm.count
         case .gitOps: return session.filteredGitOps.count
         case .services: return session.filteredServices.count
@@ -343,6 +345,7 @@ private struct ResourceList: View {
         case .incidents: return session.filteredIncidents.contains { $0.id == selectedID }
         case .certificates: return session.filteredCertificates.contains { $0.id == selectedID }
         case .discovery: return session.filteredDiscovery.contains { $0.id == selectedID }
+        case .topology: return session.filteredTopologyNodes.contains { $0.uid == selectedID }
         case .helm: return session.filteredHelm.contains { $0.uid == selectedID }
         case .gitOps: return session.filteredGitOps.contains { $0.uid == selectedID }
         case .services: return session.filteredServices.contains { $0.uid == selectedID }
@@ -383,6 +386,8 @@ private struct ResourceList: View {
             Group {
                 if session.resource == .certificates && session.namespace.isEmpty {
                     CertificatesContentView(session: session)
+                } else if session.resource == .topology && session.namespace.isEmpty {
+                    TopologyContentView(session: session)
                 } else if let error = session.error {
                     ResourceLoadErrorView(
                         title: session.resource.loadFailedTitle,
@@ -402,6 +407,8 @@ private struct ResourceList: View {
                     CertificatesContentView(session: session)
                 } else if session.resource == .discovery {
                     DiscoveryContentView(session: session, onBrowse: onBrowseDiscovery)
+                } else if session.resource == .topology {
+                    TopologyContentView(session: session)
                 } else if count == 0 {
                     if session.loading {
                         ProgressView()
@@ -489,7 +496,7 @@ private struct ResourceList: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             HStack(spacing: 10) {
-                if session.resource == .certificates && session.namespace.isEmpty {
+                if (session.resource == .certificates || session.resource == .topology) && session.namespace.isEmpty {
                     Text(session.resource.title)
                         .foregroundStyle(.secondary)
                 } else if hasLoaded && session.resource == .health {
@@ -509,6 +516,9 @@ private struct ResourceList: View {
                         .foregroundStyle(.orange)
                 } else if hasLoaded && session.resource == .discovery && session.discovery?.partial == true {
                     Text(localized("discoveryPartialShort"))
+                        .foregroundStyle(.orange)
+                } else if hasLoaded && session.resource == .topology && session.topology?.truncated == true {
+                    Text(localized("topologyTruncatedShort"))
                         .foregroundStyle(.orange)
                 }
                 Spacer()

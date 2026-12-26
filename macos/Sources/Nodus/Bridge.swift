@@ -191,6 +191,7 @@ struct Request: Encodable, Sendable {
         case helm, helmHistory, gitOps
         case health, incidents, certificates
         case discovery, customResources, customSchema
+        case topology
         case namespaces, logs, previousLogs
     }
     let action: Action
@@ -223,6 +224,7 @@ struct Response: Decodable, Sendable {
     var discovery: DiscoveryResult?
     var customResources: CustomResourcesResult?
     var customSchema: CustomSchema?
+    var topology: TopologyGraph?
     var namespaces: [String]?
     var diagnostics: PodDiagnostics?
     var yaml: String?

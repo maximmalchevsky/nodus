@@ -96,7 +96,7 @@ struct CatalogKindSchema: Sendable {
 extension ResourceKind {
     var catalogSchema: CatalogKindSchema? {
         switch self {
-        case .pods, .deployments, .health, .incidents, .certificates, .discovery, .helm, .gitOps, .services, .ingresses, .events, .nodes:
+        case .pods, .deployments, .health, .incidents, .certificates, .discovery, .topology, .helm, .gitOps, .services, .ingresses, .events, .nodes:
             return nil
 
         case .namespaceList:

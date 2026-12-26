@@ -13,6 +13,8 @@
 
 ## Choose a client
 
+The table covers the 0.2.1 download. [Building the Mac client from source](docs/macos.md#build-and-test) also gives you [monitoring, CRD browsing and resource topology](docs/macos.md#monitoring-and-discovery).
+
 | | macOS | Web console |
 |---|---|---|
 | Runtime | Apple Silicon, macOS 14 or later | Local Go server or Docker |

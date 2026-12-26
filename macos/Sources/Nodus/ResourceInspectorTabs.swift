@@ -100,6 +100,11 @@ struct ResourceInspectorShell: View {
                 DiscoveryInspector(item: item, onBrowse: onBrowseDiscovery)
                     .id(item.id)
             }
+        } else if session.resource == .topology {
+            if let node = session.selectedTopologyNode {
+                TopologyInspector(session: session, node: node)
+                    .id(node.uid)
+            }
         } else {
             standardInspectorBody
         }
