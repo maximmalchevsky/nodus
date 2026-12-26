@@ -6,21 +6,21 @@
 
 [На главную](../README.ru.md) · [Веб-консоль](web-features.ru.md)
 
-## Установка релиза v0.2.1
+## Установка релиза v0.4.0
 
-[Скачать последний релиз](https://github.com/maximmalchevsky/nodus/releases/latest) · [Сборки GitHub Actions](https://github.com/maximmalchevsky/nodus/actions/workflows/macos.yml)
+[Скачать 0.4.0](https://github.com/maximmalchevsky/nodus/releases/tag/v0.4.0) · [Сборки GitHub Actions](https://github.com/maximmalchevsky/nodus/actions/workflows/macos.yml)
 
-Официальный образ `v0.2.1` собирается только для Mac с Apple Silicon (`arm64`) и macOS 14+. Скачайте `Nodus-0.2.1-macos-arm64.dmg` и `SHA256SUMS`, затем проверьте хэш.
+Официальный образ `v0.4.0` собирается только для Mac с Apple Silicon (`arm64`) и macOS 14+. Скачайте `Nodus-0.4.0-macos-arm64.dmg` и `SHA256SUMS`, затем проверьте хэш.
 
 ```sh
-shasum -a 256 Nodus-0.2.1-macos-arm64.dmg
+shasum -a 256 Nodus-0.4.0-macos-arm64.dmg
 ```
 
 Сверьте полученное значение со строкой в `SHA256SUMS`. Смонтируйте образ и перенесите `Nodus.app` в «Программы».
 
 Сборка использует локальную подпись ad hoc без Developer ID и без нотариализации Apple. При первом открытии macOS может показать предупреждение безопасности.
 
-## Настройки и обновления в 0.2.1
+## Настройки и обновления в 0.4.0
 
 Если 0.2.0 закрывается при запуске или вы переходите с 0.1.0, закройте Nodus и замените старое приложение копией из DMG. Запускайте Nodus из «Программ».
 
@@ -52,7 +52,7 @@ shasum -a 256 Nodus-0.2.1-macos-arm64.dmg
 
 При отказе RBAC или недоступности списка отображается пометка о неполных данных, а в качестве резерва подставляются имена `namespace` из загруженных namespaced-ресурсов.
 
-## Возможности v0.2.1
+## Возможности v0.4.0
 
 Поддерживаются 17 встроенных read-only ресурсов Kubernetes.
 
@@ -77,8 +77,6 @@ shasum -a 256 Nodus-0.2.1-macos-arm64.dmg
 Нативный клиент не раскрывает Values и манифесты релизов. Для сравнения ревизий и операций с кластером есть [веб-консоль](web-features.ru.md#helm).
 
 ## Мониторинг и каталог API
-
-Эти функции доступны в сборке 0.4.0 из исходников. В опубликованной версии 0.2.1 их ещё нет.
 
 | Что проверить | Где посмотреть |
 |---|---|

@@ -13,13 +13,13 @@
 
 ## Choose a client
 
-The table covers the 0.2.1 download. [Building the Mac client from source](docs/macos.md#build-and-test) also gives you [monitoring, CRD browsing and resource topology](docs/macos.md#monitoring-and-discovery).
+[Nodus 0.4.0 for macOS](docs/macos.md#monitoring-and-discovery) includes monitoring, CRD browsing and resource topology.
 
 | | macOS | Web console |
 |---|---|---|
 | Runtime | Apple Silicon, macOS 14 or later | Local Go server or Docker |
-| Resources | 17 built-in kinds, namespace filter, YAML and Events | Also API discovery and custom resources |
-| Diagnostics | Container states, restart reasons, current and previous logs | Also multi-Pod logs, metrics, resource relationships and cluster comparisons |
+| Resources | 17 built-in kinds, YAML, Events, API catalog and CRD schemas | Built-in and custom resources, YAML and Events |
+| Diagnostics | Pod logs, CPU and memory, incidents, certificates and topology | Also multi-Pod logs and cluster comparisons |
 | Helm and GitOps | Release history, Argo CD and Flux | Revision history and diffs, Argo CD and Flux |
 | Cluster changes | Read-only | Read-only by default, with opt-in actions |
 | Imported kubeconfig | In memory until the window closes or disconnects | On disk in the server data directory, unencrypted |
@@ -28,7 +28,7 @@ The table covers the 0.2.1 download. [Building the Mac client from source](docs/
 
 If 0.2.0 closes at launch, or you are upgrading from 0.1.0, quit Nodus and replace the old app with the copy from the disk image. For future updates, use **Nodus → Check for Updates**.
 
-1. Download [Nodus 0.2.1 for Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.1/Nodus-0.2.1-macos-arm64.dmg) and [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.2.1/SHA256SUMS) into the same folder.
+1. Download [Nodus 0.4.0 for Apple Silicon](https://github.com/maximmalchevsky/nodus/releases/download/v0.4.0/Nodus-0.4.0-macos-arm64.dmg) and [SHA256SUMS](https://github.com/maximmalchevsky/nodus/releases/download/v0.4.0/SHA256SUMS) into the same folder.
 2. Run `shasum -a 256 -c SHA256SUMS` in that folder. Once the checksum matches, open the disk image and drag Nodus to Applications.
 3. Press `⌘O` to choose a kubeconfig. Review the API server address and context. If your account has limited access, select a specific namespace.
 
